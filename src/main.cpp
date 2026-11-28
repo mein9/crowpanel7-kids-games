@@ -126,7 +126,7 @@ static void offscreenShow(int y0, int h) {
   gfx = &tft;
   tft.pushImage(0, y0, SCREEN_W, h, (lgfx::swap565_t *)screenSpr.getBuffer() + y0 * SCREEN_W);
 }
-static Preferences prefs;  // settings kept in flash (sound on/off)
+static Preferences prefs;  // settings kept in flash (sound, brightness, difficulty)
 
 // ---------------------------------------------------------------- colors
 static uint16_t C_BG, C_BAR, C_FLOOR, C_WALL, C_FACE, C_FACE_EDGE, C_DARK, C_STAR, C_STAR_EDGE;
@@ -185,7 +185,7 @@ static const Melody MELODIES[] = {
 };
 
 static QueueHandle_t soundQ = nullptr;
-static bool muted = false;
+static volatile bool muted = false;
 // peak sample value (of 32767) for Low / Medium / High
 static const int VOLUME_LEVELS[3] = {3500, 9000, 20000};
 static int volumeLevel = 1;  // 0 L, 1 M, 2 H
@@ -203,6 +203,7 @@ static void audioTask(void *) {
   SoundReq req;
   for (;;) {
     if (xQueueReceive(soundQ, &req, portMAX_DELAY) != pdTRUE) continue;
+    if (muted || req.id >= sizeof(MELODIES) / sizeof(MELODIES[0])) continue;
     const Melody &m = MELODIES[req.id];
     bool abort = false;
     for (int t = 0; t < m.count && !abort; t++) {
@@ -211,6 +212,7 @@ static void audioTask(void *) {
       int attack = SAMPLE_RATE * 5 / 1000;
       float f0 = tn.f0 * req.pitch / 100.0f, f1 = tn.f1 * req.pitch / 100.0f;
       for (int i = 0; i < total && !abort;) {
+        if (muted) { abort = true; break; }
         int n = min(256, total - i);
         for (int k = 0; k < n; k++, i++) {
           float s = 0;
@@ -230,10 +232,11 @@ static void audioTask(void *) {
         size_t written;
         i2s_write(I2S_NUM_0, buf, n * 4, &written, portMAX_DELAY);
         // a new sound cuts short a quick one (e.g. fast maze steps), never the win tune
-        if (m.interruptible && uxQueueMessagesWaiting(soundQ) > 0) abort = true;
+        if (muted || (m.interruptible && uxQueueMessagesWaiting(soundQ) > 0)) abort = true;
       }
     }
-    i2s_zero_dma_buffer(I2S_NUM_0);
+    // Only clear DMA buffers when muted; tx_desc_auto_clear handles natural completion cleanly
+    if (muted) i2s_zero_dma_buffer(I2S_NUM_0);
   }
 }
 
@@ -262,11 +265,26 @@ static void initSound() {
   pins.ws_io_num = I2S_LRC;
   pins.data_out_num = I2S_DOUT;
   pins.data_in_num = I2S_PIN_NO_CHANGE;
-  i2s_set_pin(I2S_NUM_0, &pins);
+  if (i2s_set_pin(I2S_NUM_0, &pins) != ESP_OK) {
+    Serial.println("Sound: I2S pin config failed");
+    i2s_driver_uninstall(I2S_NUM_0);
+    return;
+  }
   i2s_zero_dma_buffer(I2S_NUM_0);
 
   soundQ = xQueueCreate(6, sizeof(SoundReq));
-  xTaskCreatePinnedToCore(audioTask, "audio", 4096, nullptr, 2, nullptr, 0);
+  if (!soundQ) {
+    Serial.println("Sound: queue create failed");
+    i2s_driver_uninstall(I2S_NUM_0);
+    return;
+  }
+  if (xTaskCreatePinnedToCore(audioTask, "audio", 4096, nullptr, 2, nullptr, 0) != pdPASS) {
+    Serial.println("Sound: task create failed");
+    vQueueDelete(soundQ);
+    soundQ = nullptr;
+    i2s_driver_uninstall(I2S_NUM_0);
+    return;
+  }
   Serial.printf("Sound ready (%s, volume %c)\n", muted ? "muted" : "on", "LMH"[volumeLevel]);
 }
 
@@ -518,12 +536,14 @@ static void drawHomeButton() {
 }
 
 // round-arrow icon, top right: start over
-static void drawNewButton() {
+static void drawNewButton(bool armed = false) {
   int bx = SCREEN_W - 40, by = (TOP - 8) / 2;
-  gfx->fillCircle(bx, by, 24, TFT_WHITE);
+  uint16_t bg = armed ? RAINBOW[0] : TFT_WHITE;
+  uint16_t fg = armed ? TFT_WHITE : C_WALL;
+  gfx->fillCircle(bx, by, 24, bg);
   // ring going clockwise from 3 o'clock round to the upper right, gap at the top right
   const float endDeg = 300;
-  gfx->fillArc(bx, by, 16, 10, 0, endDeg, C_WALL);
+  gfx->fillArc(bx, by, 16, 10, 0, endDeg, fg);
   // arrowhead sits on the end of the ring and points along it (clockwise)
   float a = endDeg * DEG_TO_RAD;
   float rm = 13;                         // middle of the ring
@@ -532,7 +552,7 @@ static void drawNewButton() {
   float nx = cosf(a), ny = sinf(a);      // outward from the center
   gfx->fillTriangle(ex + tx * 10, ey + ty * 10,
                    ex + nx * 9 - tx * 2, ey + ny * 9 - ty * 2,
-                   ex - nx * 9 - tx * 2, ey - ny * 9 - ty * 2, C_WALL);
+                   ex - nx * 9 - tx * 2, ey - ny * 9 - ty * 2, fg);
 }
 
 // L / M / H difficulty buttons, toward the right of the Maze and Memory top bars
@@ -601,6 +621,8 @@ static void drawMaze() {
 // trail dots, the goal star (optional) and the character at (pcx, pcy).
 // Everything is drawn off-screen and copied in one go, so nothing blinks.
 static void renderPatch(int x0, int y0, int w, int h, int pcx, int pcy, int pr, bool showStar) {
+  mazePatch.setPsram(true);
+  mazePatch.setColorDepth(16);
   bool offscreen = mazePatch.createSprite(w, h);
   int dx = 0, dy = 0;
   if (offscreen) {
@@ -749,15 +771,10 @@ static const int BAR = TOP - 8;  // height of the top bar
 static bool ignoreUntilRelease = false;
 
 static bool homePressed(bool pressed, int32_t tx, int32_t ty) {
-  return pressed && ty < BAR && tx < 90;
+  return pressed && ty < BAR && tx < 74;
 }
 static bool newPressed(bool pressed, int32_t tx, int32_t ty) {
-  return pressed && ty < BAR && tx > SCREEN_W - 90;
-}
-
-static void waitForRelease() {
-  int32_t a, b;
-  while (tft.getTouch(&a, &b)) delay(20);
+  return pressed && ty < BAR && tx > SCREEN_W - 72;
 }
 
 static void drawHeart(int cx, int cy, int r) {
@@ -1018,7 +1035,7 @@ static void mazeTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
     celebrate();
     if (level < BAND_LAST[mazeDiff]) level++;
     startMaze();
-    waitForRelease();
+    ignoreUntilRelease = true;
   }
 }
 
@@ -1085,7 +1102,7 @@ static void drawDrawBar() {
 // A drawing is kept as one palette index per pixel (the 9 paint colors), and
 // saved run-length packed, so mostly-white pictures stay small (a few KB).
 // Files are /kidsdraw/<number>.kd; a higher number is newer.
-// With a microSD card in the slot, drawings go on the card (up to 60). Without
+// With a microSD card in the slot, drawings go on the card (up to 1000). Without
 // one they go in the board's own flash (up to 6). Either way, saving past the
 // limit drops the oldest. Drawings already in flash move to the card when one
 // is put in.
@@ -1110,8 +1127,8 @@ static fs::FS *store = nullptr;       // where drawings go right now
 static int maxSaves = 0;
 static std::vector<int> saveIds;      // drawings in the store, newest first
 static fs::FS *listedStore = nullptr; // which store saveIds was read from
+static uint32_t storeGen = 0;         // incremented whenever saveIds is re-listed
 static uint16_t pal565[NSW];
-static uint8_t palR[NSW], palG[NSW], palB[NSW];
 
 static String savePath(int id) { return String(SAVE_DIR) + "/" + id + ".kd"; }
 
@@ -1120,14 +1137,23 @@ static void listIds(fs::FS &fs, std::vector<int> &ids) {
   File dir = fs.open(SAVE_DIR);
   if (!dir || !dir.isDirectory()) return;
   for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+    bool isDir = f.isDirectory();
     String n = f.name();
+    f.close();
+    if (isDir || !n.endsWith(".kd")) continue;
     int slash = n.lastIndexOf('/');
     if (slash >= 0) n = n.substring(slash + 1);
-    if (!f.isDirectory() && n.endsWith(".kd")) {
-      int id = n.toInt();
-      if (id > 0) ids.push_back(id);
+    String stem = n.substring(0, n.length() - 3);
+    if (stem.length() == 0 || stem.length() > 9 || stem[0] == '0') continue;
+    bool allDigits = true;
+    for (unsigned int i = 0; i < stem.length(); i++) {
+      if (stem[i] < '0' || stem[i] > '9') { allDigits = false; break; }
     }
+    if (!allDigits) continue;
+    int id = stem.toInt();
+    if (id > 0) ids.push_back(id);
   }
+  dir.close();
   std::sort(ids.begin(), ids.end(), std::greater<int>());
 }
 
@@ -1135,7 +1161,7 @@ static bool mountSD() {
   static bool spiStarted = false;
   if (!spiStarted) { SPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS); spiStarted = true; }
   lastSdTry = millis();
-  if (!SD.begin(SD_CS, SPI, 20000000) || SD.cardType() == CARD_NONE ||
+  if (!SD.begin(SD_CS, SPI, 10000000) || SD.cardType() == CARD_NONE ||
       (!SD.exists(SAVE_DIR) && !SD.mkdir(SAVE_DIR))) {
     SD.end();
     return false;
@@ -1167,20 +1193,29 @@ static bool moveFlashToSD() {
   if (fromFlash.empty()) return false;
   listIds(SD, onCard);
   int next = onCard.empty() ? 1 : onCard[0] + 1;
+  int movedCount = 0;
   for (int i = (int)fromFlash.size() - 1; i >= 0; i--) {
     if (copyFile(LittleFS, savePath(fromFlash[i]), SD, savePath(next))) {
       LittleFS.remove(savePath(fromFlash[i]));
       next++;
+      movedCount++;
     }
   }
-  Serial.printf("Moved %u drawings to the SD card\n", (unsigned)fromFlash.size());
-  return true;
+  if (movedCount > 0) Serial.printf("Moved %d drawings to the SD card\n", movedCount);
+  return movedCount > 0;
 }
 
 // pick the card if there is one (it can be put in or taken out any time), else flash
 static void chooseStore() {
-  if (sdReady && !SD.exists(SAVE_DIR)) { SD.end(); sdReady = false; }  // card taken out
-  if (!sdReady && (store != &LittleFS || millis() - lastSdTry > 3000)) sdReady = mountSD();
+  if (sdReady && !SD.exists(SAVE_DIR)) {
+    SD.end();
+    sdReady = false;
+    listedStore = nullptr;  // force re-list if another card is inserted
+  }
+  if (!sdReady && (store != &LittleFS || millis() - lastSdTry > 3000)) {
+    sdReady = mountSD();
+    if (sdReady) listedStore = nullptr;
+  }
   bool moved = false;
   if (sdReady) { store = &SD; maxSaves = SD_MAX_SAVES; moved = moveFlashToSD(); }
   else if (flashReady) { store = &LittleFS; maxSaves = FLASH_MAX_SAVES; }
@@ -1190,20 +1225,16 @@ static void chooseStore() {
     if (store) listIds(*store, saveIds);
     else saveIds.clear();
     listedStore = store;
+    storeGen++;
   }
 }
 
 static void initDrawStorage() {
-  for (int i = 0; i < NSW; i++) {
-    uint16_t c = swatchColor(i);
-    pal565[i] = c;
-    palR[i] = ((c >> 11) & 31) * 255 / 31;
-    palG[i] = ((c >> 5) & 63) * 255 / 63;
-    palB[i] = (c & 31) * 255 / 31;
-  }
+  for (int i = 0; i < NSW; i++) pal565[i] = swatchColor(i);
   canvasIdx = (uint8_t *)ps_malloc(CANVAS_PX);
   loadIdx = (uint8_t *)ps_malloc(CANVAS_PX);
   canvasBackup = (uint16_t *)ps_malloc(CANVAS_PX * 2);
+  if (canvasIdx) memset(canvasIdx, PAPER, CANVAS_PX);
   screenSpr.setPsram(true);
   screenSpr.setColorDepth(16);
   if (!screenSpr.createSprite(SCREEN_W, SCREEN_H)) Serial.println("No memory for off-screen drawing");
@@ -1215,26 +1246,27 @@ static void initDrawStorage() {
                 store == &SD ? "the SD card" : store ? "flash" : "nothing (no storage)");
 }
 
-// read the canvas back from the screen, snapping each pixel to the nearest paint color
-static void captureCanvas(uint8_t *dst) {
-  static lgfx::rgb888_t row[SCREEN_W];
-  for (int y = 0; y < CANVAS_H; y++) {
-    tft.readRect(0, BAR + y, SCREEN_W, 1, row);
-    uint8_t *out = dst + y * SCREEN_W;
-    int lr = -1, lg = -1, lb = -1, li = PAPER;
-    for (int x = 0; x < SCREEN_W; x++) {
-      int r = row[x].r, g = row[x].g, b = row[x].b;
-      if (r != lr || g != lg || b != lb) {  // same as the last pixel: reuse the answer
-        int best = PAPER, bestD = INT32_MAX;
-        for (int i = 0; i < NSW; i++) {
-          int dr = r - palR[i], dg = g - palG[i], db = b - palB[i];
-          int d = dr * dr + dg * dg + db * db;
-          if (d < bestD) { bestD = d; best = i; }
-        }
-        lr = r; lg = g; lb = b; li = best;
-      }
-      out[x] = li;
-    }
+// keep canvasIdx in sync with brush strokes directly (exact palette indices, no AA halos)
+static void idxFillCircle(int cx, int cy, int r, uint8_t col) {
+  if (!canvasIdx) return;
+  int y0 = max(BAR, cy - r), y1 = min(SCREEN_H - 1, cy + r);
+  int r2 = r * r;
+  for (int y = y0; y <= y1; y++) {
+    int dy = y - cy;
+    int dx = (int)sqrtf((float)(r2 - dy * dy));
+    int x0 = max(0, cx - dx), x1 = min(SCREEN_W - 1, cx + dx);
+    if (x0 <= x1) memset(canvasIdx + (y - BAR) * SCREEN_W + x0, col, x1 - x0 + 1);
+  }
+}
+
+static void idxFillLine(int x0, int y0, int x1, int y1, int r, uint8_t col) {
+  if (!canvasIdx) return;
+  float dx = (float)(x1 - x0), dy = (float)(y1 - y0);
+  float dist = sqrtf(dx * dx + dy * dy);
+  int nsteps = max(1, (int)ceilf(dist / max(1, r / 4)));
+  for (int s = 0; s <= nsteps; s++) {
+    float t = (float)s / nsteps;
+    idxFillCircle((int)(x0 + dx * t + 0.5f), (int)(y0 + dy * t + 0.5f), r, col);
   }
 }
 
@@ -1307,27 +1339,102 @@ static bool readDrawing(fs::FS &fs, const String &path, uint8_t *dst) {
   return ok && out == CANVAS_PX;
 }
 
+static size_t drawingEncodedSize(const uint8_t *src) {
+  size_t sz = 5;
+  for (int y = 0; y < CANVAS_H; y++) {
+    const uint8_t *row = src + y * SCREEN_W;
+    int x = 0;
+    while (x < SCREEN_W) {
+      int len = 1;
+      while (x + len < SCREEN_W && len < 255 && row[x + len] == row[x]) len++;
+      sz += 2;
+      x += len;
+    }
+  }
+  return sz;
+}
+
+static bool writeDrawingAtomic(fs::FS &fs, const String &dstPath, const uint8_t *src) {
+  String tmpPath = String(SAVE_DIR) + "/save.tmp";
+  fs.remove(tmpPath);
+  bool ok = writeDrawing(fs, tmpPath, src);
+  if (ok) {
+    if (fs.exists(dstPath)) fs.remove(dstPath);
+    ok = fs.rename(tmpPath, dstPath);
+  }
+  if (!ok) fs.remove(tmpPath);
+  return ok;
+}
+
 static bool saveDrawing(const uint8_t *src) {
   chooseStore();
   if (!store) return false;
-  int id = saveIds.empty() ? 1 : saveIds[0] + 1;
-  bool ok = writeDrawing(*store, savePath(id), src);
-  for (int tries = 0; !ok && tries < 3 && !saveIds.empty(); tries++) {  // full: make room, try again
-    store->remove(savePath(id));
-    store->remove(savePath(saveIds.back()));
-    saveIds.pop_back();
-    ok = writeDrawing(*store, savePath(id), src);
+  if (store == &SD && !SD.exists(SAVE_DIR)) {
+    SD.end();
+    sdReady = false;
+    listedStore = nullptr;
+    return false;
   }
-  if (!ok) { store->remove(savePath(id)); return false; }
+  int id = saveIds.empty() ? 1 : saveIds[0] + 1;
+  size_t need = drawingEncodedSize(src) + 8192;
+  auto flashFree = []() -> uint64_t {
+    uint64_t tot = LittleFS.totalBytes(), used = LittleFS.usedBytes();
+    return tot > used ? tot - used : 0;
+  };
+  if (store == &LittleFS) {
+    while (!saveIds.empty() && flashFree() < need) {
+      if (!LittleFS.remove(savePath(saveIds.back()))) break;
+      saveIds.pop_back();
+    }
+  }
+  String dstPath = savePath(id);
+  bool ok = writeDrawingAtomic(*store, dstPath, src);
+  if (!ok) {
+    if (store == &SD) {
+      if (!SD.exists(SAVE_DIR)) {  // card was removed: never delete anything
+        SD.end();
+        sdReady = false;
+        listedStore = nullptr;
+        return false;
+      }
+      uint64_t tot = SD.totalBytes(), used = SD.usedBytes();
+      bool lowSpace = tot > 0 && (tot <= used || tot - used < need);
+      for (int tries = 0; !ok && lowSpace && tries < 3 && !saveIds.empty(); tries++) {
+        if (!SD.remove(savePath(saveIds.back()))) break;
+        saveIds.pop_back();
+        ok = writeDrawingAtomic(*store, dstPath, src);
+      }
+    } else if (store == &LittleFS && !saveIds.empty() && flashFree() < need + 16384) {
+      if (LittleFS.remove(savePath(saveIds.back()))) {
+        saveIds.pop_back();
+        ok = writeDrawingAtomic(*store, dstPath, src);
+      }
+    }
+  }
+  if (!ok) return false;
   saveIds.insert(saveIds.begin(), id);
   while ((int)saveIds.size() > maxSaves) {
-    store->remove(savePath(saveIds.back()));
+    if (!store->remove(savePath(saveIds.back()))) break;
     saveIds.pop_back();
   }
   return true;
 }
 
+static bool clearArmed = false;
+static uint32_t clearArmedAt = 0;
+static const uint32_t CLEAR_ARM_MS = 3000;
+
+static void disarmClear() {
+  if (!clearArmed) return;
+  clearArmed = false;
+  tft.startWrite();
+  drawNewButton(false);
+  tft.endWrite();
+}
+
 static void startDraw() {
+  clearArmed = false;
+  if (canvasIdx) memset(canvasIdx, PAPER, CANVAS_PX);
   bool off = offscreenBegin();
   gfx->fillScreen(TFT_WHITE);
   renderDrawBar();
@@ -1339,7 +1446,6 @@ static void startDraw() {
 static void backupCanvas() {
   haveBackup = canvasBackup != nullptr;
   if (haveBackup) tft.readRect(0, BAR, SCREEN_W, CANVAS_H, (lgfx::swap565_t *)canvasBackup);
-  else captureCanvas(canvasIdx);
 }
 
 // back to drawing: the picture from before the gallery (fromBackup), or the one
@@ -1348,11 +1454,12 @@ static void resumeDraw(bool fromBackup) {
   app = APP_DRAW;
   ignoreUntilRelease = true;
   stroking = false;
+  clearArmed = false;
   bool off = offscreenBegin();
   if (fromBackup && haveBackup) {
     if (off) memcpy((uint16_t *)screenSpr.getBuffer() + BAR * SCREEN_W, canvasBackup, CANVAS_PX * 2);
     else tft.pushImage(0, BAR, SCREEN_W, CANVAS_H, (lgfx::swap565_t *)canvasBackup);
-  } else {
+  } else if (canvasIdx) {
     paintCanvas(canvasIdx);
   }
   renderDrawBar();
@@ -1385,16 +1492,30 @@ static bool barButtonPressed(bool pressed, int32_t tx, int32_t ty, int bx) {
 }
 
 static void drawTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
-  if (homePressed(pressed, tx, ty)) { playSound(SND_TAP); enterApp(APP_HOME); return; }
+  if (clearArmed && millis() - clearArmedAt > CLEAR_ARM_MS) disarmClear();
+  if (homePressed(pressed, tx, ty)) { clearArmed = false; playSound(SND_TAP); enterApp(APP_HOME); return; }
   if (newPressed(pressed, tx, ty)) {
-    playSound(SND_CLEAR);
-    tft.fillRect(0, BAR, SCREEN_W, SCREEN_H - BAR, TFT_WHITE);
+    stroking = false;
+    ignoreUntilRelease = true;
+    if (clearArmed) {
+      disarmClear();
+      playSound(SND_CLEAR);
+      tft.fillRect(0, BAR, SCREEN_W, SCREEN_H - BAR, TFT_WHITE);
+      if (canvasIdx) memset(canvasIdx, PAPER, CANVAS_PX);
+    } else {
+      clearArmed = true;
+      clearArmedAt = millis();
+      tft.startWrite();
+      drawNewButton(true);
+      tft.endWrite();
+      playSound(SND_NOPE);
+    }
     return;
   }
+  if (pressed) disarmClear();
   if (barButtonPressed(pressed, tx, ty, SAVE_BX)) {
     stroking = false;
     if (!canvasIdx) { playSound(SND_NOPE); return; }
-    captureCanvas(canvasIdx);
     if (canvasBlank(canvasIdx)) { playSound(SND_NOPE); return; }  // nothing drawn yet
     bool ok = saveDrawing(canvasIdx);
     playSound(ok ? SND_MATCH : SND_NOPE);
@@ -1411,7 +1532,7 @@ static void drawTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
     return;
   }
   if (pressed && ty < BAR) {
-    int best = -1, bestD = 30 * 30;
+    int best = -1, bestD = 26 * 26;
     for (int i = 0; i < NSW; i++) {
       int dx = tx - swatchX(i), dy = ty - BAR / 2;
       if (dx * dx + dy * dy < bestD) { bestD = dx * dx + dy * dy; best = i; }
@@ -1427,10 +1548,20 @@ static void drawTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
   // so paint never lands on the buttons, near the top of the page included
   int minY = BAR + brush + 2;
   if (ty < minY) ty = minY;
+  // reject large single-frame jumps (e.g. multi-touch finger lift swapping point 0)
+  if (stroking) {
+    int32_t jx = tx - lastX, jy = ty - lastY;
+    if (jx * jx + jy * jy > 120 * 120) stroking = false;
+  }
   tft.startWrite();
   tft.setClipRect(0, BAR, SCREEN_W, SCREEN_H - BAR);
-  if (!stroking) tft.fillCircle(tx, ty, brush, col);
-  else tft.drawWideLine(lastX, lastY, tx, ty, brush, col);
+  if (!stroking) {
+    tft.fillCircle(tx, ty, brush, col);
+    idxFillCircle(tx, ty, brush, drawCol);
+  } else {
+    tft.drawWideLine(lastX, lastY, tx, ty, brush, col);
+    idxFillLine(lastX, lastY, tx, ty, brush, drawCol);
+  }
   tft.clearClipRect();
   tft.endWrite();
   stroking = true;
@@ -1574,7 +1705,16 @@ static void startGallery() {
 
 static void deleteDrawing(int slot) {
   int index = galleryPage * PER_PAGE + slot;
-  if (store) store->remove(savePath(saveIds[index]));
+  if (index < 0 || index >= (int)saveIds.size()) return;
+  uint32_t gen = storeGen;
+  int id = saveIds[index];
+  chooseStore();
+  if (!store || storeGen != gen || !store->remove(savePath(id))) {
+    playSound(SND_NOPE);
+    if (galleryPage >= galleryPages()) galleryPage = galleryPages() - 1;
+    drawGalleryPage();
+    return;
+  }
   saveIds.erase(saveIds.begin() + index);
   if (galleryPage >= galleryPages()) galleryPage = galleryPages() - 1;
   playSound(SND_CLEAR);
@@ -1603,7 +1743,7 @@ static void galleryTick(bool pressed, int32_t tx, int32_t ty) {
     }
   }
   disarmDelete();  // tapping anywhere else cancels
-  if (ty < BAR && tx < 90) { playSound(SND_TAP); resumeDraw(true); return; }
+  if (homePressed(pressed, tx, ty)) { playSound(SND_TAP); resumeDraw(true); return; }
   int pages = galleryPages();
   if (pages > 1 && barButtonPressed(pressed, tx, ty, PREV_BX)) {
     galleryPage = (galleryPage + pages - 1) % pages;  // wraps to the last page
@@ -1622,11 +1762,20 @@ static void galleryTick(bool pressed, int32_t tx, int32_t ty) {
   for (int i = 0; i < n; i++) {
     int x = thumbX(i), y = thumbY(i);
     if (tx >= x - 8 && tx < x + TH_W + 8 && ty >= y - 8 && ty < y + TH_H + 8) {
-      if (store && readDrawing(*store, savePath(saveIds[galleryPage * PER_PAGE + i]), canvasIdx)) {
+      int index = galleryPage * PER_PAGE + i;
+      uint32_t gen = storeGen;
+      chooseStore();
+      if (store && storeGen == gen && index < (int)saveIds.size() && loadIdx &&
+          readDrawing(*store, savePath(saveIds[index]), loadIdx)) {
+        memcpy(canvasIdx, loadIdx, CANVAS_PX);
         playSound(SND_FLIP);
         resumeDraw(false);
       } else {
         playSound(SND_NOPE);
+        if (storeGen != gen) {
+          galleryPage = 0;
+          drawGalleryPage();
+        }
       }
       return;
     }
@@ -1655,7 +1804,7 @@ static void spawnBubble(Bubble &b, bool atBottom) {
   b.popT = 0;
 }
 
-static LGFX_Sprite patch(&tft);  // small off-screen buffer in internal RAM
+static LGFX_Sprite patch(&tft);  // off-screen buffer in PSRAM
 
 static int burstRadius(const Bubble &b) { return b.r * 0.5f + b.popT * 7 + 16; }
 
@@ -1674,7 +1823,7 @@ static void renderBubble(lgfx::LovyanGFX &g, const Bubble &b, int ox, int oy) {
 }
 
 static void startBubbles() {
-  patch.setPsram(false);
+  patch.setPsram(true);
   patch.setColorDepth(16);
   C_BUB_BG = tft.color565(230, 245, 255);
   tft.startWrite();
@@ -1711,7 +1860,7 @@ static void bubblesTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
     if (b.popT > 0) {
       b.popT++;
       if (b.popT > 7) spawnBubble(b, true);
-      else newR[i] = burstRadius(b) + 4;
+      else newR[i] = burstRadius(b) + 7;
     } else {
       b.y -= b.vy;
       b.phase += 0.05f;
@@ -1734,22 +1883,24 @@ static void bubblesTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
       x1 = max(x1, (int)b.x + newR[i]); y1 = max(y1, (int)b.y + newR[i]);
     }
     x0 = max(x0, 0); y0 = max(y0, BAR); x1 = min(x1, SCREEN_W); y1 = min(y1, SCREEN_H);
-    if (x1 <= x0 || y1 <= y0) continue;
-    if (!patch.createSprite(x1 - x0, y1 - y0)) continue;
+    if (x1 <= x0 || y1 <= y0) {
+      b.drawnX = (int)b.x;
+      b.drawnY = (int)b.y;
+      b.eraseR = newR[i];
+      continue;
+    }
+    if (!patch.createSprite(x1 - x0, y1 - y0)) continue;  // keep old erase bounds so no ghost remains
     patch.fillScreen(C_BUB_BG);
     for (int k = 0; k < NB; k++)
       if (newR[k]) renderBubble(patch, bubbles[k], -x0, -y0);
     patch.pushSprite(x0, y0);
     patch.deleteSprite();
+    b.drawnX = (int)b.x;
+    b.drawnY = (int)b.y;
+    b.eraseR = newR[i];
   }
   tft.clearClipRect();
   tft.endWrite();
-
-  for (int i = 0; i < NB; i++) {
-    bubbles[i].drawnX = bubbles[i].x;
-    bubbles[i].drawnY = bubbles[i].y;
-    bubbles[i].eraseR = newR[i];
-  }
 }
 
 // ---------------------------------------------------------------- memory app
@@ -1761,7 +1912,8 @@ static int memDiff = 1;  // 0 L, 1 M, 2 H (remembered)
 static int memSym[12];
 static uint8_t memState[12];  // 0 face down, 1 face up, 2 matched
 static int memN, memCols, memFirst, memSecond, memRound = 0;
-static uint32_t memFlipBack = 0;
+static bool memWaitingFlip = false;
+static uint32_t memFlipStart = 0;
 static int cardW, cardH;
 
 static int cardX(int i) { return 20 + (i % memCols) * (cardW + 20); }
@@ -1799,7 +1951,7 @@ static void startMemory() {
   for (int i = memN - 1; i > 0; i--) { int j = esp_random() % (i + 1); int t = memSym[i]; memSym[i] = memSym[j]; memSym[j] = t; }
   for (int i = 0; i < memN; i++) memState[i] = 0;
   memFirst = memSecond = -1;
-  memFlipBack = 0;
+  memWaitingFlip = false;
   tft.startWrite();
   tft.fillScreen(C_BG);
   drawPlainBar();
@@ -1808,7 +1960,7 @@ static void startMemory() {
   for (int i = 0; i < memN; i++) drawCard(i);
 }
 
-static void memoryTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
+static void memoryTick(bool pressed, int32_t tx, int32_t ty) {
   if (homePressed(pressed, tx, ty)) { playSound(SND_TAP); enterApp(APP_HOME); return; }
   int dl = diffPressed(pressed, tx, ty);
   if (dl >= 0) {
@@ -1821,15 +1973,15 @@ static void memoryTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
     }
     return;
   }
-  if (memFlipBack && millis() >= memFlipBack) {  // not a match: turn both back over
+  if (memWaitingFlip && millis() - memFlipStart >= MEM_SHOW_MS[memDiff]) {  // not a match: turn both back over
     memState[memFirst] = memState[memSecond] = 0;
     playSound(SND_NOPE);
     drawCard(memFirst);
     drawCard(memSecond);
     memFirst = memSecond = -1;
-    memFlipBack = 0;
+    memWaitingFlip = false;
   }
-  if (!pressed || memFlipBack || ty < BAR) return;
+  if (!pressed || memWaitingFlip || ty < BAR) return;
   for (int i = 0; i < memN; i++) {
     int x = cardX(i), y = cardY(i);
     if (tx < x || tx >= x + cardW || ty < y || ty >= y + cardH || memState[i] != 0) continue;
@@ -1857,10 +2009,11 @@ static void memoryTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
         delay(1800);
         memRound++;
         startMemory();
-        waitForRelease();
+        ignoreUntilRelease = true;
       }
     } else {
-      memFlipBack = millis() + MEM_SHOW_MS[memDiff];
+      memWaitingFlip = true;
+      memFlipStart = millis();
     }
     return;
   }
@@ -1883,15 +2036,16 @@ void setup() {
   if (!tft.init()) Serial.println("Display init FAILED");
   initColors();
   initSound();      // also opens the saved settings
-  initBacklight();  // turns the screen on at the saved brightness
   initDrawStorage();
+  brightLevel = constrain(prefs.getUChar("bright", 2), 0, 2);
   mazeDiff = constrain(prefs.getUChar("mazeDiff", 0), 0, 2);  // saved difficulty levels
   level = BAND_FIRST[mazeDiff];
   memDiff = constrain(prefs.getUChar("memDiff", 1), 0, 2);
   Serial.printf("Difficulty: maze %c, memory %c\n", "LMH"[mazeDiff], "LMH"[memDiff]);
-  Serial.printf("Display up (brightness %c)\n", "LMH"[brightLevel]);
 
   drawHome();
+  initBacklight();  // turns the screen on at the saved brightness once home is drawn
+  Serial.printf("Display up (brightness %c)\n", "LMH"[brightLevel]);
   playSound(SND_START);
 }
 
@@ -1933,7 +2087,7 @@ void loop() {
     case APP_MAZE: mazeTick(touching, pressed, tx, ty); break;
     case APP_DRAW: drawTick(touching, pressed, tx, ty); break;
     case APP_BUBBLES: bubblesTick(touching, pressed, tx, ty); break;
-    case APP_MEMORY: memoryTick(touching, pressed, tx, ty); break;
+    case APP_MEMORY: memoryTick(pressed, tx, ty); break;
     case APP_GALLERY: galleryTick(pressed, tx, ty); break;
   }
   delay(app == APP_BUBBLES || app == APP_DRAW ? 2 : 10);
