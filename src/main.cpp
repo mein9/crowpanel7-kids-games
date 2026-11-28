@@ -12,6 +12,7 @@
 #include <vector>
 #include <algorithm>
 #include <driver/i2s.h>
+#include <soc/lcd_cam_struct.h>
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
 #include <lgfx/v1/platforms/esp32s3/Panel_RGB.hpp>
@@ -301,16 +302,31 @@ static void initSound() {
   Serial.printf("Sound ready (%s, volume %c)\n", muted ? "muted" : "on", "LMH"[volumeLevel]);
 }
 
+// Deferred, RGB-safe NVS persistence: writing internal SPI Flash on ESP32-S3
+// disables the shared Flash/PSRAM cache briefly, which starves RGB LCD GDMA and
+// causes horizontal tearing if done on every button tap. We coalesce changes and
+// pause LCD PCLK during the brief flush after the user stops tapping.
+static bool prefsDirty = false;
+static uint32_t prefsDirtyAt = 0;
+static int savedVol = 1, savedBright = 2, savedMazeDiff = 0, savedMemDiff = 1;
+static bool savedMuted = false;
+static void markPrefsDirty() {
+  prefsDirty = true;
+  prefsDirtyAt = millis();
+}
+
 static void setVolumeLevel(int level) {
+  if (level == volumeLevel) return;
   volumeLevel = level;
   masterVolume = VOLUME_LEVELS[level];
-  prefs.putUChar("vol", level);  // remembered across power cycles
+  markPrefsDirty();
 }
 
 static void setMuted(bool m) {
+  if (m == muted) return;
   muted = m;
-  prefs.putBool("muted", m);  // remembered across power cycles
   if (m && soundQ) xQueueReset(soundQ);
+  markPrefsDirty();
 }
 
 // ---------------------------------------------------------------- backlight
@@ -336,9 +352,10 @@ static void initBacklight() {
 }
 
 static void setBrightLevel(int level) {
+  if (level == brightLevel) return;
   brightLevel = level;
-  prefs.putUChar("bright", level);  // remembered across power cycles
   setBacklight(BRIGHT_LEVELS[level]);
+  markPrefsDirty();
 }
 
 // ---------------------------------------------------------------- maze
@@ -1064,10 +1081,12 @@ static void homeTick(bool pressed, int32_t tx, int32_t ty) {
   for (int l = 0; l < 3; l++) {
     int bx = tx - brightBtnX(l), by = ty - BRIGHT_BY;
     if (bx * bx + by * by < 27 * 27) {  // pick a brightness
-      setBrightLevel(l);
-      tft.startWrite();
-      drawBrightButtons();
-      tft.endWrite();
+      if (l != brightLevel) {
+        setBrightLevel(l);
+        tft.startWrite();
+        drawBrightButtons();
+        tft.endWrite();
+      }
       playSound(SND_TAP);
       return;
     }
@@ -1075,11 +1094,14 @@ static void homeTick(bool pressed, int32_t tx, int32_t ty) {
   for (int l = 0; l < 3; l++) {
     int vx = tx - volBtnX(l), vy = ty - SOUND_BY;
     if (vx * vx + vy * vy < 27 * 27) {  // pick a volume (also un-mutes)
-      setVolumeLevel(l);
+      bool changed = (l != volumeLevel) || muted;
+      if (l != volumeLevel) setVolumeLevel(l);
       if (muted) setMuted(false);
-      tft.startWrite();
-      drawSoundButton();
-      tft.endWrite();
+      if (changed) {
+        tft.startWrite();
+        drawSoundButton();
+        tft.endWrite();
+      }
       playSound(SND_TAP);  // test blip at the new volume
       return;
     }
@@ -1111,7 +1133,7 @@ static void mazeTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
     playSound(SND_TAP);
     if (dl != mazeDiff) {  // new difficulty: a new maze at the smallest size of that range
       mazeDiff = dl;
-      prefs.putUChar("mazeDiff", dl);
+      markPrefsDirty();
       level = BAND_FIRST[mazeDiff];
       startMaze();
     }
@@ -2066,7 +2088,7 @@ static void memoryTick(bool pressed, int32_t tx, int32_t ty) {
     playSound(SND_TAP);
     if (dl != memDiff) {  // new difficulty: deal a new game
       memDiff = dl;
-      prefs.putUChar("memDiff", dl);
+      markPrefsDirty();
       memRound = 0;
       startMemory();
     }
@@ -2657,6 +2679,28 @@ static void fireworksTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
   renderFireworksFrame();
 }
 
+// Flush changed settings to NVS once tapping pauses, gating RGB PCLK briefly so
+// GDMA never stalls on the shared Flash/PSRAM bus during SPI Flash writes.
+static void flushPrefs(bool force = false) {
+  if (!prefsDirty) return;
+  if (!force && millis() - prefsDirtyAt < 2000) return;
+  bool needWrite = (volumeLevel != savedVol) || (muted != savedMuted) ||
+                   (brightLevel != savedBright) || (mazeDiff != savedMazeDiff) ||
+                   (memDiff != savedMemDiff);
+  if (!needWrite) { prefsDirty = false; return; }
+
+  uint32_t savedClkSel = LCD_CAM.lcd_clock.lcd_clk_sel;
+  LCD_CAM.lcd_clock.lcd_clk_sel = 0;
+  delayMicroseconds(50);
+  if (volumeLevel != savedVol)    { prefs.putUChar("vol", volumeLevel);      savedVol = volumeLevel; }
+  if (muted != savedMuted)        { prefs.putBool("muted", muted);           savedMuted = muted; }
+  if (brightLevel != savedBright) { prefs.putUChar("bright", brightLevel);   savedBright = brightLevel; }
+  if (mazeDiff != savedMazeDiff)  { prefs.putUChar("mazeDiff", mazeDiff);    savedMazeDiff = mazeDiff; }
+  if (memDiff != savedMemDiff)    { prefs.putUChar("memDiff", memDiff);      savedMemDiff = memDiff; }
+  LCD_CAM.lcd_clock.lcd_clk_sel = savedClkSel;
+  prefsDirty = false;
+}
+
 // ---------------------------------------------------------------- main
 static bool wasTouching = false;
 
@@ -2679,6 +2723,11 @@ void setup() {
   mazeDiff = constrain(prefs.getUChar("mazeDiff", 0), 0, 2);  // saved difficulty levels
   level = BAND_FIRST[mazeDiff];
   memDiff = constrain(prefs.getUChar("memDiff", 1), 0, 2);
+  savedVol = volumeLevel;
+  savedMuted = muted;
+  savedBright = brightLevel;
+  savedMazeDiff = mazeDiff;
+  savedMemDiff = memDiff;
   Serial.printf("Difficulty: maze %c, memory %c\n", "LMH"[mazeDiff], "LMH"[memDiff]);
 
   drawHome();
@@ -2703,11 +2752,14 @@ void loop() {
       setBacklight(BRIGHT_LEVELS[brightLevel]);
     }
   } else {
+    flushPrefs(false);
     uint32_t idle = millis() - lastActivity;
     if (screenState == SCREEN_AWAKE && idle > DIM_AFTER_MS) {
+      flushPrefs(true);
       screenState = SCREEN_DIM;
       setBacklight(max(10, BRIGHT_LEVELS[brightLevel] / 3));
     } else if (screenState == SCREEN_DIM && idle > OFF_AFTER_MS) {
+      flushPrefs(true);
       screenState = SCREEN_OFF;
       setBacklight(0);
     }
