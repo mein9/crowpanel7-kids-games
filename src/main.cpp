@@ -1,5 +1,5 @@
-// Kids Games - simple touch games for little ones (age ~3):
-// Maze, Draw, Bubbles and Memory, picked from a home screen.
+// Kids Games - bright, joyful touch games for little ones (age ~3):
+// Maze, Draw, Bubbles, Memory, Piano, and Fireworks, picked from a sunny home screen.
 // Board: Elecrow CrowPanel 7.0 (basic, ESP32-S3 N4R8, 4 MB flash). Not for the ADVANCE 7.0.
 // Display pin and timing settings follow Elecrow's published LovyanGFX setup for this board.
 
@@ -133,22 +133,22 @@ static uint16_t C_BG, C_BAR, C_FLOOR, C_WALL, C_FACE, C_FACE_EDGE, C_DARK, C_STA
 static uint16_t RAINBOW[7];
 
 static void initColors() {
-  C_BG        = tft.color565(170, 220, 255);  // sky blue
-  C_BAR       = tft.color565(120, 190, 250);
-  C_FLOOR     = tft.color565(255, 250, 235);  // cream
-  C_WALL      = tft.color565(120, 70, 200);   // purple
-  C_FACE      = tft.color565(255, 215, 0);
-  C_FACE_EDGE = tft.color565(230, 150, 0);
-  C_DARK      = tft.color565(40, 30, 60);
-  C_STAR      = tft.color565(255, 120, 180);  // pink star
-  C_STAR_EDGE = tft.color565(220, 40, 120);
-  RAINBOW[0] = tft.color565(255, 80, 80);
-  RAINBOW[1] = tft.color565(255, 160, 40);
-  RAINBOW[2] = tft.color565(255, 220, 0);
-  RAINBOW[3] = tft.color565(80, 200, 90);
-  RAINBOW[4] = tft.color565(60, 160, 255);
-  RAINBOW[5] = tft.color565(140, 90, 230);
-  RAINBOW[6] = tft.color565(230, 90, 200);
+  C_BG        = tft.color565(96, 200, 255);   // bright sunny sky blue
+  C_BAR       = tft.color565(48, 158, 255);   // vivid azure header bar
+  C_FLOOR     = tft.color565(255, 253, 242);  // crisp warm cream
+  C_WALL      = tft.color565(106, 52, 224);   // vibrant electric grape
+  C_FACE      = tft.color565(255, 222, 0);    // bright sunshine gold
+  C_FACE_EDGE = tft.color565(245, 130, 0);    // rich tangerine edge
+  C_DARK      = tft.color565(36, 24, 58);     // deep berry ink
+  C_STAR      = tft.color565(255, 72, 168);   // vibrant candy pink star
+  C_STAR_EDGE = tft.color565(225, 18, 112);   // deep berry pink edge
+  RAINBOW[0] = tft.color565(255, 52, 74);     // bright coral red
+  RAINBOW[1] = tft.color565(255, 146, 16);    // vivid tangerine orange
+  RAINBOW[2] = tft.color565(255, 224, 0);     // bright lemon yellow
+  RAINBOW[3] = tft.color565(42, 214, 78);     // bright spring green
+  RAINBOW[4] = tft.color565(20, 166, 255);    // electric sky blue
+  RAINBOW[5] = tft.color565(132, 74, 255);    // vibrant violet
+  RAINBOW[6] = tft.color565(255, 68, 206);    // hot candy magenta
 }
 
 // ---------------------------------------------------------------- sound
@@ -161,27 +161,34 @@ static void initColors() {
 static const int SAMPLE_RATE = 22050;
 
 enum Snd : uint8_t { SND_STEP, SND_WIN, SND_POP, SND_FLIP, SND_MATCH, SND_NOPE,
-                     SND_TAP, SND_COLOR, SND_CLEAR, SND_START };
+                     SND_TAP, SND_COLOR, SND_CLEAR, SND_START,
+                     SND_XYLO, SND_BOING, SND_SILLY, SND_ROCKET, SND_BOOM };
 struct Tone { uint16_t f0, f1, ms; uint8_t vol; };  // glide f0 -> f1, f0 = 0 is a rest
-struct SoundReq { uint8_t id; uint8_t pitch; };     // pitch in percent (100 = as written)
+struct SoundReq { uint8_t id; uint16_t pitch; };    // pitch in percent (100 = as written)
 
-static const Tone T_STEP[]  = {{660, 660, 70, 35}};
-static const Tone T_WIN[]   = {{523, 523, 110, 70}, {659, 659, 110, 70}, {784, 784, 110, 70},
-                               {1047, 1047, 160, 75}, {0, 0, 60, 0}, {784, 784, 90, 60}, {1047, 1047, 320, 80}};
-static const Tone T_POP[]   = {{900, 280, 70, 70}};
-static const Tone T_FLIP[]  = {{1100, 1500, 45, 40}};
-static const Tone T_MATCH[] = {{784, 784, 100, 65}, {1047, 1047, 200, 70}};
-static const Tone T_NOPE[]  = {{440, 440, 120, 45}, {370, 370, 180, 45}};
-static const Tone T_TAP[]   = {{880, 880, 50, 45}};
-static const Tone T_COLOR[] = {{1000, 1200, 50, 40}};
-static const Tone T_CLEAR[] = {{300, 1300, 220, 45}};
-static const Tone T_START[] = {{523, 523, 90, 55}, {784, 784, 160, 60}};
+static const Tone T_STEP[]   = {{660, 660, 70, 35}};
+static const Tone T_WIN[]    = {{523, 523, 110, 70}, {659, 659, 110, 70}, {784, 784, 110, 70},
+                                {1047, 1047, 160, 75}, {0, 0, 60, 0}, {784, 784, 90, 60}, {1047, 1047, 320, 80}};
+static const Tone T_POP[]    = {{900, 280, 70, 70}};
+static const Tone T_FLIP[]   = {{1100, 1500, 45, 40}};
+static const Tone T_MATCH[]  = {{784, 784, 100, 65}, {1047, 1047, 200, 70}};
+static const Tone T_NOPE[]   = {{440, 440, 120, 45}, {370, 370, 180, 45}};
+static const Tone T_TAP[]    = {{880, 880, 50, 45}};
+static const Tone T_COLOR[]  = {{1000, 1200, 50, 40}};
+static const Tone T_CLEAR[]  = {{300, 1300, 220, 45}};
+static const Tone T_START[]  = {{523, 523, 90, 55}, {659, 659, 90, 58}, {784, 784, 160, 65}};
+static const Tone T_XYLO[]   = {{523, 523, 210, 78}};
+static const Tone T_BOING[]  = {{340, 760, 95, 70}, {760, 480, 110, 65}};
+static const Tone T_SILLY[]  = {{620, 1150, 65, 68}, {1150, 780, 85, 65}};
+static const Tone T_ROCKET[] = {{360, 1380, 190, 48}};
+static const Tone T_BOOM[]   = {{260, 72, 170, 82}, {1250, 680, 90, 42}};
 
 struct Melody { const Tone *tones; uint8_t count; bool interruptible; };
 static const Melody MELODIES[] = {
   {T_STEP, 1, true}, {T_WIN, 7, false}, {T_POP, 1, true}, {T_FLIP, 1, true},
   {T_MATCH, 2, false}, {T_NOPE, 2, true}, {T_TAP, 1, true}, {T_COLOR, 1, true},
-  {T_CLEAR, 1, true}, {T_START, 2, false},
+  {T_CLEAR, 1, true}, {T_START, 3, false},
+  {T_XYLO, 1, true}, {T_BOING, 2, true}, {T_SILLY, 2, true}, {T_ROCKET, 1, true}, {T_BOOM, 2, true},
 };
 
 static QueueHandle_t soundQ = nullptr;
@@ -191,7 +198,7 @@ static const int VOLUME_LEVELS[3] = {3500, 9000, 20000};
 static int volumeLevel = 1;  // 0 L, 1 M, 2 H
 static volatile int masterVolume = 9000;
 
-static void playSound(Snd id, uint8_t pitch = 100) {
+static void playSound(Snd id, uint16_t pitch = 100) {
   if (muted || !soundQ) return;
   SoundReq r = {id, pitch};
   xQueueSend(soundQ, &r, 0);  // drop it if the queue is full rather than wait
@@ -200,6 +207,7 @@ static void playSound(Snd id, uint8_t pitch = 100) {
 static void audioTask(void *) {
   static int16_t buf[256 * 2];  // stereo frames
   float phase = 0;
+  uint32_t noiseRng = 0x13579BDF;
   SoundReq req;
   for (;;) {
     if (xQueueReceive(soundQ, &req, portMAX_DELAY) != pdTRUE) continue;
@@ -224,6 +232,11 @@ static void audioTask(void *) {
             // soft attack, bell-like fade out
             float env = i < attack ? (float)i / attack : (1 - pos) * (1 - pos) * 0.6f + (1 - pos) * 0.4f;
             s = (sinf(phase) + 0.2f * sinf(2 * phase)) * env * tn.vol / 100.0f;
+            if (req.id == SND_BOOM) {
+              noiseRng = noiseRng * 1664525UL + 1013904223UL;
+              float crack = ((int32_t)(noiseRng >> 16) / 32768.0f) * env * 0.42f * tn.vol / 100.0f;
+              s = s * 0.65f + crack;
+            }
           }
           int16_t v = (int16_t)(s * masterVolume);
           buf[2 * k] = v;
@@ -304,7 +317,7 @@ static void setMuted(bool m) {
 // Brightness via PWM on the backlight pin, plus screen sleep:
 // dims after DIM_AFTER_MS without a touch, turns off after OFF_AFTER_MS.
 static const int BL_CHANNEL = 0;
-static const uint8_t BRIGHT_LEVELS[3] = {70, 160, 255};  // Low / Medium / High
+static const uint8_t BRIGHT_LEVELS[3] = {115, 190, 255};  // Low / Medium / High (vivid & bright!)
 static int brightLevel = 2;
 enum ScreenState { SCREEN_AWAKE, SCREEN_DIM, SCREEN_OFF };
 static ScreenState screenState = SCREEN_AWAKE;
@@ -765,7 +778,7 @@ static uint8_t findTouch() {
 }
 
 // ---------------------------------------------------------------- shared
-enum App { APP_HOME, APP_MAZE, APP_DRAW, APP_BUBBLES, APP_MEMORY, APP_GALLERY };
+enum App { APP_HOME, APP_MAZE, APP_DRAW, APP_BUBBLES, APP_MEMORY, APP_PIANO, APP_FIREWORKS, APP_GALLERY };
 static App app = APP_HOME;
 static const int BAR = TOP - 8;  // height of the top bar
 static bool ignoreUntilRelease = false;
@@ -778,18 +791,18 @@ static bool newPressed(bool pressed, int32_t tx, int32_t ty) {
 }
 
 static void drawHeart(int cx, int cy, int r) {
-  uint16_t col = tft.color565(240, 60, 100);
-  tft.fillCircle(cx - r * 0.45f, cy - r * 0.2f, r * 0.5f, col);
-  tft.fillCircle(cx + r * 0.45f, cy - r * 0.2f, r * 0.5f, col);
-  tft.fillTriangle(cx - r * 0.93f, cy - r * 0.02f, cx + r * 0.93f, cy - r * 0.02f, cx, cy + r * 0.9f, col);
-  tft.fillCircle(cx - r * 0.5f, cy - r * 0.35f, max(2, (int)(r * 0.12f)), TFT_WHITE);
+  uint16_t col = gfx->color565(255, 58, 118);
+  gfx->fillCircle(cx - r * 0.45f, cy - r * 0.2f, r * 0.5f, col);
+  gfx->fillCircle(cx + r * 0.45f, cy - r * 0.2f, r * 0.5f, col);
+  gfx->fillTriangle(cx - r * 0.93f, cy - r * 0.02f, cx + r * 0.93f, cy - r * 0.02f, cx, cy + r * 0.9f, col);
+  gfx->fillCircle(cx - r * 0.5f, cy - r * 0.35f, max(2, (int)(r * 0.12f)), TFT_WHITE);
 }
 
 static void drawBall(int cx, int cy, int r) {
-  tft.fillArc(cx, cy, r, 0, 0, 120, RAINBOW[0]);
-  tft.fillArc(cx, cy, r, 0, 120, 240, RAINBOW[2]);
-  tft.fillArc(cx, cy, r, 0, 240, 360, RAINBOW[4]);
-  tft.fillCircle(cx, cy, r * 0.18f, TFT_WHITE);
+  gfx->fillArc(cx, cy, r, 0, 0, 120, RAINBOW[0]);
+  gfx->fillArc(cx, cy, r, 0, 120, 240, RAINBOW[2]);
+  gfx->fillArc(cx, cy, r, 0, 240, 360, RAINBOW[4]);
+  gfx->fillCircle(cx, cy, r * 0.18f, TFT_WHITE);
 }
 
 // draws on any target: the screen, or an off-screen sprite
@@ -819,9 +832,10 @@ static void drawPlainBar() {
 }
 
 // ---------------------------------------------------------------- home screen
-static const int TILE_W = 370, TILE_H = 196;
-static int tileX(int i) { return 20 + (i % 2) * 390; }
-static int tileY(int i) { return 62 + (i / 2) * 208; }
+static const int HOME_N = 6;
+static const int TILE_W = 246, TILE_H = 192;
+static int tileX(int i) { return 16 + (i % 3) * 261; }
+static int tileY(int i) { return 68 + (i / 3) * 204; }
 
 // Top right of the home screen: L / M / H volume buttons, then a speaker icon
 // that turns sound on/off.
@@ -844,7 +858,7 @@ static void drawSoundButton() {
   tft.fillTriangle(bx - 7, by - 6, bx - 7, by + 6, bx + 3, by - 13, C_WALL);   // cone
   tft.fillTriangle(bx - 7, by + 6, bx + 3, by + 13, bx + 3, by - 13, C_WALL);
   if (muted) {
-    uint16_t red = tft.color565(230, 60, 60);
+    uint16_t red = tft.color565(245, 52, 68);
     tft.drawWideLine(bx + 7, by - 7, bx + 17, by + 7, 2.5f, red);
     tft.drawWideLine(bx + 7, by + 7, bx + 17, by - 7, 2.5f, red);
   } else {
@@ -879,56 +893,137 @@ static void drawBrightButtons() {
   }
 }
 
+static void drawCloud(int cx, int cy, int s, uint16_t col) {
+  tft.fillCircle(cx - s, cy + s / 4, s * 2 / 3, col);
+  tft.fillCircle(cx, cy - s / 5, s, col);
+  tft.fillCircle(cx + s, cy + s / 4, s * 3 / 4, col);
+  tft.fillRoundRect(cx - s * 3 / 2, cy + s / 4, s * 3, s * 2 / 3, s / 3, col);
+}
+
 static void drawHome() {
-  static const char* labels[4] = {"Maze", "Draw", "Bubbles", "Memory"};
-  uint16_t fills[4] = {tft.color565(215, 195, 255), tft.color565(255, 222, 175),
-                       tft.color565(205, 238, 255), tft.color565(255, 205, 228)};
+  static const char *labels[HOME_N] = {"Maze", "Draw", "Bubbles", "Memory", "Piano", "Fireworks"};
+  uint16_t fills[HOME_N] = {
+    tft.color565(234, 212, 255),  // Maze: vivid lavender cream
+    tft.color565(255, 232, 182),  // Draw: warm sunny peach
+    tft.color565(198, 246, 255),  // Bubbles: crisp aqua ice
+    tft.color565(255, 212, 236),  // Memory: cotton-candy pink
+    tft.color565(228, 255, 194),  // Piano: sunny lime-cream
+    tft.color565(24, 22, 74)      // Fireworks: rich midnight indigo
+  };
+  uint16_t borders[HOME_N] = {C_WALL, RAINBOW[1], RAINBOW[4], RAINBOW[6], RAINBOW[3], RAINBOW[0]};
+  uint16_t skyCloud = tft.color565(168, 230, 255);
+  uint16_t tileShadow = tft.color565(48, 146, 222);
+
   tft.startWrite();
   tft.fillScreen(C_BG);
+  // Cheerful fluffy clouds in the sunny sky background
+  drawCloud(135, 58, 24, skyCloud);
+  drawCloud(400, 62, 26, skyCloud);
+  drawCloud(665, 58, 24, skyCloud);
+  drawCloud(268, 266, 22, skyCloud);
+  drawCloud(532, 266, 22, skyCloud);
+
+  // Header title with crisp white outline glow
   tft.setTextDatum(textdatum_t::middle_center);
   tft.setFont(&fonts::FreeSansBold24pt7b);
+  tft.setTextColor(TFT_WHITE);
+  tft.drawString("Let's Play!", SCREEN_W / 2 + 2, 34);
+  tft.drawString("Let's Play!", SCREEN_W / 2 - 1, 31);
   tft.setTextColor(C_WALL);
   tft.drawString("Let's Play!", SCREEN_W / 2, 32);
+
   drawBrightButtons();
   drawSoundButton();
-  for (int i = 0; i < 4; i++) {
+
+  for (int i = 0; i < HOME_N; i++) {
     int x = tileX(i), y = tileY(i);
-    tft.fillRoundRect(x, y, TILE_W, TILE_H, 28, C_WALL);
-    tft.fillRoundRect(x + 6, y + 6, TILE_W - 12, TILE_H - 12, 24, fills[i]);
-    int icx = x + TILE_W / 2, icy = y + 78;
+    // Soft 3D drop shadow + candy frame + crisp white inner rim + bright fill
+    tft.fillRoundRect(x + 4, y + 6, TILE_W, TILE_H, 26, tileShadow);
+    tft.fillRoundRect(x, y, TILE_W, TILE_H, 26, borders[i]);
+    tft.fillRoundRect(x + 5, y + 5, TILE_W - 10, TILE_H - 10, 22, TFT_WHITE);
+    tft.fillRoundRect(x + 8, y + 8, TILE_W - 16, TILE_H - 16, 19, fills[i]);
+    // Subtle glossy top highlight bar on light tiles
+    if (i != 5) {
+      tft.fillRoundRect(x + 24, y + 12, TILE_W - 48, 8, 4, TFT_WHITE);
+    }
+
+    int icx = x + TILE_W / 2, icy = y + 76;
     switch (i) {
-      case 0:  // maze: cat goes to the star
-        drawCat(icx - 90, icy, 52);
-        for (int k = 0; k < 3; k++) tft.fillCircle(icx - 22 + k * 24, icy, 7, RAINBOW[k * 2]);
-        drawStar(icx + 90, icy, 50, C_STAR, C_STAR_EDGE);
+      case 0:  // maze: cat goes to the pink star
+        drawCat(icx - 62, icy, 38);
+        for (int k = 0; k < 3; k++) tft.fillCircle(icx - 16 + k * 16, icy, 6, RAINBOW[k * 2]);
+        drawStar(icx + 62, icy, 36, C_STAR, C_STAR_EDGE);
         break;
-      case 1:  // draw: rainbow squiggles
-        for (int k = 0; k < 3; k++)
-          for (int j = 0; j < 11; j++) {
-            float x0 = icx - 110 + j * 20, x1 = x0 + 20;
-            float y0 = icy - 35 + k * 35 + sinf(j * 0.9f) * 12, y1 = icy - 35 + k * 35 + sinf((j + 1) * 0.9f) * 12;
-            tft.drawWideLine(x0, y0, x1, y1, 7, RAINBOW[k * 2 + 1 > 6 ? 6 : k * 2]);
+      case 1:  // draw: bright rainbow squiggles
+        for (int k = 0; k < 3; k++) {
+          uint16_t sc = k == 0 ? RAINBOW[0] : (k == 1 ? RAINBOW[3] : RAINBOW[4]);
+          for (int j = 0; j < 8; j++) {
+            float x0 = icx - 76 + j * 19, x1 = x0 + 19;
+            float y0 = icy - 30 + k * 30 + sinf(j * 0.95f) * 10;
+            float y1 = icy - 30 + k * 30 + sinf((j + 1) * 0.95f) * 10;
+            tft.drawWideLine(x0, y0, x1, y1, 7, sc);
           }
+        }
         break;
       case 2:  // bubbles
-        drawBubble(tft, icx - 80, icy + 15, 38, RAINBOW[4]);
-        drawBubble(tft, icx, icy - 20, 30, RAINBOW[6]);
-        drawBubble(tft, icx + 75, icy + 10, 42, RAINBOW[3]);
-        drawBubble(tft, icx + 15, icy + 40, 18, RAINBOW[1]);
+        drawBubble(tft, icx - 54, icy + 12, 30, RAINBOW[4]);
+        drawBubble(tft, icx, icy - 18, 25, RAINBOW[6]);
+        drawBubble(tft, icx + 54, icy + 10, 32, RAINBOW[3]);
+        drawBubble(tft, icx + 6, icy + 32, 16, RAINBOW[1]);
         break;
-      case 3:  // memory: one card face down, one showing a star
-        tft.fillRoundRect(icx - 115, icy - 60, 95, 120, 14, C_WALL);
+      case 3:  // memory: one card face down, one showing a gold star
+        tft.fillRoundRect(icx - 84, icy - 48, 74, 96, 13, C_WALL);
         tft.setFont(&fonts::FreeSansBold24pt7b);
         tft.setTextColor(TFT_WHITE);
-        tft.drawString("?", icx - 67, icy);
-        tft.fillRoundRect(icx + 20, icy - 60, 95, 120, 14, C_WALL);
-        tft.fillRoundRect(icx + 25, icy - 55, 85, 110, 11, TFT_WHITE);
-        drawStar(icx + 67, icy, 36, C_FACE, C_FACE_EDGE);
+        tft.drawString("?", icx - 47, icy + 2);
+        tft.fillRoundRect(icx + 10, icy - 48, 74, 96, 13, C_WALL);
+        tft.fillRoundRect(icx + 15, icy - 43, 64, 86, 10, TFT_WHITE);
+        drawStar(icx + 47, icy, 28, C_FACE, C_FACE_EDGE);
         break;
+      case 4: {  // piano: 6 bright stepped xylophone bars
+        const int bw = 26, gap = 4, totalW = 6 * bw + 5 * gap;
+        int sx = icx - totalW / 2;
+        for (int k = 0; k < 6; k++) {
+          int bh = 96 - k * 8;
+          int bx = sx + k * (bw + gap);
+          int by = icy - bh / 2 + 2;
+          tft.fillRoundRect(bx, by, bw, bh, 8, RAINBOW[k]);
+          tft.fillRoundRect(bx + 4, by + 5, 5, bh - 10, 2, TFT_WHITE);
+          tft.fillCircle(bx + bw / 2, by + 11, 3, TFT_WHITE);
+          tft.fillCircle(bx + bw / 2, by + bh - 11, 3, TFT_WHITE);
+        }
+        break;
+      }
+      case 5: {  // fireworks: glowing neon bursts in a starry night sky
+        static const int sx[7] = {-82, -55, 8, 68, 86, -78, 20};
+        static const int sy[7] = {-36, 36, -42, -34, 24, 6, 34};
+        for (int k = 0; k < 7; k++) tft.fillCircle(icx + sx[k], icy + sy[k], 2, TFT_WHITE);
+        // Primary rainbow chrysanthemum burst
+        int b1x = icx - 32, b1y = icy - 6;
+        for (int k = 0; k < 12; k++) {
+          float a = k * PI / 6.0f;
+          uint16_t rc = RAINBOW[k % 7];
+          int ex = b1x + (int)(cosf(a) * 38), ey = b1y + (int)(sinf(a) * 38);
+          tft.drawWideLine(b1x + (int)(cosf(a) * 8), b1y + (int)(sinf(a) * 8), ex, ey, 3, rc);
+          tft.fillCircle(ex, ey, 4, (k & 1) ? TFT_WHITE : rc);
+        }
+        tft.fillCircle(b1x, b1y, 7, C_FACE);
+        // Secondary gold & pink star burst
+        int b2x = icx + 44, b2y = icy + 10;
+        for (int k = 0; k < 10; k++) {
+          float a = k * PI / 5.0f;
+          uint16_t rc = (k & 1) ? C_STAR : C_FACE;
+          int ex = b2x + (int)(cosf(a) * 26), ey = b2y + (int)(sinf(a) * 26);
+          tft.drawWideLine(b2x + (int)(cosf(a) * 6), b2y + (int)(sinf(a) * 6), ex, ey, 2.5f, rc);
+          tft.fillCircle(ex, ey, 3, TFT_WHITE);
+        }
+        tft.fillCircle(b2x, b2y, 5, TFT_WHITE);
+        break;
+      }
     }
     tft.setFont(&fonts::FreeSansBold18pt7b);
-    tft.setTextColor(C_WALL);
-    tft.drawString(labels[i], x + TILE_W / 2, y + TILE_H - 30);
+    tft.setTextColor(i == 5 ? C_FACE : C_WALL);
+    tft.drawString(labels[i], x + TILE_W / 2, y + TILE_H - 28);
   }
   tft.endWrite();
 }
@@ -937,6 +1032,8 @@ static void startMaze();
 static void startDraw();
 static void startBubbles();
 static void startMemory();
+static void startPiano();
+static void startFireworks();
 
 static void enterApp(App a) {
   app = a;
@@ -947,6 +1044,8 @@ static void enterApp(App a) {
     case APP_DRAW: startDraw(); break;
     case APP_BUBBLES: startBubbles(); break;
     case APP_MEMORY: startMemory(); break;
+    case APP_PIANO: startPiano(); break;
+    case APP_FIREWORKS: startFireworks(); break;
     case APP_GALLERY: break;  // opened from Draw
   }
 }
@@ -985,9 +1084,9 @@ static void homeTick(bool pressed, int32_t tx, int32_t ty) {
       return;
     }
   }
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < HOME_N; i++) {
     if (tx >= tileX(i) && tx < tileX(i) + TILE_W && ty >= tileY(i) && ty < tileY(i) + TILE_H) {
-      static const App apps[4] = {APP_MAZE, APP_DRAW, APP_BUBBLES, APP_MEMORY};
+      static const App apps[HOME_N] = {APP_MAZE, APP_DRAW, APP_BUBBLES, APP_MEMORY, APP_PIANO, APP_FIREWORKS};
       playSound(SND_TAP);
       enterApp(apps[i]);
       return;
@@ -2019,6 +2118,545 @@ static void memoryTick(bool pressed, int32_t tx, int32_t ty) {
   }
 }
 
+// ---------------------------------------------------------------- piano app
+// 8 giant rainbow xylophone bars (C5..C6), 3 fun voices, drag glissando,
+// and a non-blocking play-along song button.
+static const int PIANO_N = 8;
+static const int PIANO_KW = 92, PIANO_GAP = 6, PIANO_X0 = 11;
+static const uint16_t PIANO_PITCH[PIANO_N] = {100, 112, 126, 133, 150, 168, 189, 200};
+static const char *const PIANO_NOTES[PIANO_N] = {"C", "D", "E", "F", "G", "A", "B", "C"};
+
+static int pianoVoice = 0;  // 0 Xylo, 1 Boing, 2 Silly
+static int pianoLastKey = -1;
+static uint32_t pianoLitUntil[PIANO_N] = {};
+static bool pianoLitState[PIANO_N] = {};
+
+// Two classic toddler tunes (index 0..7 -> C5..C6, 255 -> short pause)
+struct SongNote { uint8_t key; uint16_t ms; };
+static const SongNote SONG_TWINKLE[] = {
+  {0, 340}, {0, 340}, {4, 340}, {4, 340}, {5, 340}, {5, 340}, {4, 620},
+  {3, 340}, {3, 340}, {2, 340}, {2, 340}, {1, 340}, {1, 340}, {0, 680}
+};
+static const SongNote SONG_MARY[] = {
+  {2, 330}, {1, 330}, {0, 330}, {1, 330}, {2, 330}, {2, 330}, {2, 600},
+  {1, 330}, {1, 330}, {1, 600}, {2, 330}, {4, 330}, {4, 680}
+};
+static bool pianoSongOn = false;
+static int pianoSongId = 0;
+static int pianoSongIdx = 0;
+static uint32_t pianoNextNoteMs = 0;
+
+static int pianoKeyX(int i) { return PIANO_X0 + i * (PIANO_KW + PIANO_GAP); }
+static int pianoKeyH(int i) { return 356 - i * 16; }
+static int pianoKeyY(int i) { return (BAR + SCREEN_H) / 2 + 10 - pianoKeyH(i) / 2; }
+static int pianoVoiceBtnX(int m) { return 255 + m * 104; }
+static const int PIANO_SONG_BX = SCREEN_W - 60;
+
+static uint16_t pianoKeyColor(int i) {
+  return i < 7 ? RAINBOW[i] : tft.color565(255, 64, 132);
+}
+
+static void drawPianoBar() {
+  int by = BAR / 2;
+  tft.fillRect(0, 0, SCREEN_W, BAR, C_BAR);
+  drawHomeButton();
+
+  // 3 instrument voice buttons (picture icons, no reading needed)
+  for (int m = 0; m < 3; m++) {
+    int bx = pianoVoiceBtnX(m);
+    bool sel = (m == pianoVoice);
+    tft.fillCircle(bx, by, 26, sel ? C_FACE : TFT_WHITE);
+    tft.fillCircle(bx, by, 22, sel ? C_WALL : TFT_WHITE);
+    uint16_t fg = sel ? TFT_WHITE : C_WALL;
+    if (m == 0) {  // Xylo: 3 mini rainbow bars
+      tft.fillRoundRect(bx - 13, by - 12, 7, 24, 2, RAINBOW[0]);
+      tft.fillRoundRect(bx - 3, by - 9, 7, 18, 2, RAINBOW[2]);
+      tft.fillRoundRect(bx + 7, by - 6, 7, 12, 2, RAINBOW[4]);
+    } else if (m == 1) {  // Boing: spring coil zigzag
+      tft.drawWideLine(bx - 10, by - 11, bx + 10, by - 6, 3, fg);
+      tft.drawWideLine(bx + 10, by - 6, bx - 10, by, 3, fg);
+      tft.drawWideLine(bx - 10, by, bx + 10, by + 6, 3, fg);
+      tft.drawWideLine(bx + 10, by + 6, bx - 10, by + 11, 3, fg);
+    } else {  // Silly: grinning face
+      tft.fillCircle(bx, by, 14, C_FACE);
+      tft.fillCircle(bx - 5, by - 4, 2, C_DARK);
+      tft.fillCircle(bx + 5, by - 4, 2, C_DARK);
+      tft.fillArc(bx, by + 1, 9, 6, 15, 165, C_DARK);
+      tft.fillCircle(bx + 3, by + 8, 3, RAINBOW[6]);
+    }
+  }
+
+  // Play Song button (beamed music note)
+  int sx = PIANO_SONG_BX;
+  tft.fillCircle(sx, by, 26, pianoSongOn ? C_FACE : TFT_WHITE);
+  tft.fillCircle(sx, by, 22, pianoSongOn ? RAINBOW[6] : C_FACE);
+  uint16_t nf = pianoSongOn ? TFT_WHITE : C_WALL;
+  tft.fillCircle(sx - 6, by + 8, 5, nf);
+  tft.fillCircle(sx + 8, by + 5, 5, nf);
+  tft.fillRect(sx - 3, by - 10, 3, 18, nf);
+  tft.fillRect(sx + 11, by - 13, 3, 18, nf);
+  tft.drawWideLine(sx - 2, by - 10, sx + 12, by - 13, 4, nf);
+}
+
+static void drawPianoKey(int i, bool lit) {
+  int x = pianoKeyX(i), y = pianoKeyY(i), h = pianoKeyH(i);
+  uint16_t bg = tft.color565(242, 250, 255);
+  uint16_t col = pianoKeyColor(i);
+  uint16_t rail = tft.color565(228, 198, 152);
+  uint16_t shadow = tft.color565(186, 214, 236);
+
+  // Clear star halo zone above the key cleanly
+  int starTop = max(BAR + 1, y - 34);
+  tft.fillRect(x - 2, starTop, PIANO_KW + 4, y - starTop, bg);
+
+  // Redraw rails right behind key edges if needed
+  tft.fillRect(x - 2, 164, PIANO_KW + 4, 22, rail);
+  tft.fillRect(x - 2, 366, PIANO_KW + 4, 22, rail);
+
+  // Subtle drop shadow + key body
+  tft.fillRoundRect(x + 3, y + 5, PIANO_KW, h, 20, shadow);
+  if (lit) {
+    tft.fillRoundRect(x - 2, y - 2, PIANO_KW + 4, h + 4, 22, TFT_WHITE);
+    tft.fillRoundRect(x + 3, y + 3, PIANO_KW - 6, h - 6, 17, col);
+    tft.fillRoundRect(x + 12, y + 12, PIANO_KW - 24, h - 24, 12, TFT_WHITE);
+    tft.fillRoundRect(x + 18, y + 18, PIANO_KW - 36, h - 36, 9, col);
+    // Floating sparkle star right above the struck key
+    int sy = max(BAR + 18, y - 18);
+    drawStar(x + PIANO_KW / 2, sy, 15, C_FACE, C_FACE_EDGE);
+  } else {
+    tft.fillRoundRect(x, y, PIANO_KW, h, 20, col);
+    // Glossy white highlight streak down the left side
+    tft.fillRoundRect(x + 10, y + 14, 11, h - 28, 5, TFT_WHITE);
+  }
+
+  // Cute xylophone mounting pegs (top & bottom)
+  tft.fillCircle(x + PIANO_KW / 2, y + 24, 9, TFT_WHITE);
+  tft.fillCircle(x + PIANO_KW / 2, y + 24, 5, C_DARK);
+  tft.fillCircle(x + PIANO_KW / 2, y + h - 24, 9, TFT_WHITE);
+  tft.fillCircle(x + PIANO_KW / 2, y + h - 24, 5, C_DARK);
+
+  // Bold note letter
+  tft.setFont(&fonts::FreeSansBold24pt7b);
+  tft.setTextDatum(textdatum_t::middle_center);
+  tft.setTextColor(lit ? C_DARK : TFT_WHITE);
+  tft.drawString(PIANO_NOTES[i], x + PIANO_KW / 2, y + h / 2);
+}
+
+static void triggerPianoKey(int i) {
+  if (i < 0 || i >= PIANO_N) return;
+  static const Snd voices[3] = {SND_XYLO, SND_BOING, SND_SILLY};
+  playSound(voices[pianoVoice], PIANO_PITCH[i]);
+  pianoLitUntil[i] = millis() + 190;
+  if (!pianoLitState[i]) {
+    pianoLitState[i] = true;
+    tft.startWrite();
+    drawPianoKey(i, true);
+    tft.endWrite();
+  }
+}
+
+static void startPiano() {
+  pianoLastKey = -1;
+  pianoSongOn = false;
+  for (int i = 0; i < PIANO_N; i++) {
+    pianoLitUntil[i] = 0;
+    pianoLitState[i] = false;
+  }
+  uint16_t bg = tft.color565(242, 250, 255);
+  uint16_t rail = tft.color565(228, 198, 152);
+  tft.startWrite();
+  tft.fillScreen(bg);
+  tft.fillRoundRect(6, 164, SCREEN_W - 12, 22, 10, rail);
+  tft.fillRoundRect(6, 366, SCREEN_W - 12, 22, 10, rail);
+  drawPianoBar();
+  for (int i = 0; i < PIANO_N; i++) drawPianoKey(i, false);
+  tft.endWrite();
+}
+
+static void pianoTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
+  if (homePressed(pressed, tx, ty)) {
+    pianoSongOn = false;
+    playSound(SND_TAP);
+    enterApp(APP_HOME);
+    return;
+  }
+
+  // Top bar controls
+  if (pressed && ty < BAR) {
+    for (int m = 0; m < 3; m++) {
+      if (abs(tx - pianoVoiceBtnX(m)) < 32) {
+        pianoVoice = m;
+        tft.startWrite();
+        drawPianoBar();
+        tft.endWrite();
+        triggerPianoKey(m == 0 ? 4 : (m == 1 ? 2 : 5));
+        return;
+      }
+    }
+    if (abs(tx - PIANO_SONG_BX) < 34) {
+      pianoSongOn = !pianoSongOn;
+      if (pianoSongOn) {
+        pianoSongIdx = 0;
+        pianoNextNoteMs = millis();
+      }
+      tft.startWrite();
+      drawPianoBar();
+      tft.endWrite();
+      if (!pianoSongOn) playSound(SND_TAP);
+      return;
+    }
+  }
+
+  // Un-light keys cleanly after flash duration
+  uint32_t now = millis();
+  for (int i = 0; i < PIANO_N; i++) {
+    if (pianoLitState[i] && now >= pianoLitUntil[i]) {
+      pianoLitState[i] = false;
+      tft.startWrite();
+      drawPianoKey(i, false);
+      tft.endWrite();
+    }
+  }
+
+  // Touch or drag glissando across the 8 rainbow bars
+  if (touching && ty >= BAR) {
+    int hit = -1;
+    for (int i = 0; i < PIANO_N; i++) {
+      int kx = pianoKeyX(i);
+      if (tx >= kx - 3 && tx < kx + PIANO_KW + 3) { hit = i; break; }
+    }
+    if (hit >= 0 && (pressed || hit != pianoLastKey)) {
+      if (pianoSongOn) {
+        pianoSongOn = false;
+        tft.startWrite();
+        drawPianoBar();
+        tft.endWrite();
+      }
+      pianoLastKey = hit;
+      triggerPianoKey(hit);
+    }
+  } else {
+    pianoLastKey = -1;
+  }
+
+  // Non-blocking auto-play song mode
+  if (pianoSongOn && now >= pianoNextNoteMs) {
+    const SongNote *song = (pianoSongId == 0) ? SONG_TWINKLE : SONG_MARY;
+    int len = (pianoSongId == 0) ? (int)(sizeof(SONG_TWINKLE) / sizeof(SONG_TWINKLE[0]))
+                                 : (int)(sizeof(SONG_MARY) / sizeof(SONG_MARY[0]));
+    if (pianoSongIdx < len) {
+      triggerPianoKey(song[pianoSongIdx].key);
+      pianoNextNoteMs = now + song[pianoSongIdx].ms;
+      pianoSongIdx++;
+    } else {
+      pianoSongOn = false;
+      pianoSongId = (pianoSongId + 1) % 2;
+      tft.startWrite();
+      drawPianoBar();
+      tft.endWrite();
+    }
+  }
+}
+
+// ---------------------------------------------------------------- fireworks app
+// High-contrast starry midnight sky rendered tear-free via PSRAM screenSpr.
+// Tap anywhere to launch rockets (4 rainbow burst styles), drag for magic-wand
+// fairy dust, or tap the center Grand Finale button for a 6-rocket celebration!
+struct FwRocket { float x, y, vx, vy, ty; uint16_t col; uint8_t style; bool active; };
+struct FwPart   { float x, y, vx, vy; uint16_t col; uint8_t life, maxLife, sz; bool sparkle; };
+struct FwRing   { float x, y, r, maxR; uint16_t col; bool active; };
+
+static const int MAX_FW_ROCKETS = 8;
+static const int MAX_FW_PARTS   = 140;
+static const int MAX_FW_RINGS   = 8;
+static const int MAX_FW_STARS   = 36;
+
+static FwRocket fwRockets[MAX_FW_ROCKETS];
+static FwPart   fwParts[MAX_FW_PARTS];
+static FwRing   fwRings[MAX_FW_RINGS];
+static int16_t  fwStarX[MAX_FW_STARS], fwStarY[MAX_FW_STARS];
+static uint8_t  fwStarPhase[MAX_FW_STARS];
+static uint8_t  fwStyle = 0;
+static uint32_t fwFrameMs = 0;
+static int      fwFinaleLeft = 0;
+static uint32_t fwFinaleNextMs = 0;
+static int32_t  fwLastWandX = -100, fwLastWandY = -100;
+static uint32_t fwWandSndMs = 0;
+
+static void spawnFwPart(float x, float y, float vx, float vy, uint16_t col, uint8_t life, uint8_t sz, bool sparkle) {
+  for (int i = 0; i < MAX_FW_PARTS; i++) {
+    if (fwParts[i].life == 0) {
+      fwParts[i] = {x, y, vx, vy, col, life, life, sz, sparkle};
+      return;
+    }
+  }
+}
+
+static void spawnFwRing(float x, float y, float maxR, uint16_t col) {
+  for (int i = 0; i < MAX_FW_RINGS; i++) {
+    if (!fwRings[i].active) {
+      fwRings[i] = {x, y, 6.0f, maxR, col, true};
+      return;
+    }
+  }
+}
+
+static void launchFirework(int32_t tx, int32_t ty, int8_t forcedStyle = -1) {
+  int slot = -1;
+  for (int i = 0; i < MAX_FW_ROCKETS; i++) {
+    if (!fwRockets[i].active) { slot = i; break; }
+  }
+  if (slot < 0) return;
+
+  float targetX = constrain((int)tx, 56, SCREEN_W - 56);
+  float targetY = constrain((int)ty, BAR + 48, SCREEN_H - 96);
+  float startX  = constrain((int)(targetX + random(-46, 47)), 40, SCREEN_W - 40);
+  float startY  = SCREEN_H - 4;
+  float frames  = max(10.0f, (startY - targetY) / 14.0f);
+  uint8_t st    = (forcedStyle >= 0) ? (uint8_t)forcedStyle : (fwStyle++ % 4);
+
+  fwRockets[slot] = {startX, startY, (targetX - startX) / frames, -(startY - targetY) / frames,
+                     targetY, RAINBOW[random(7)], st, true};
+  playSound(SND_ROCKET, 92 + random(24));
+}
+
+static void explodeFirework(const FwRocket &rk) {
+  playSound(SND_BOOM, 88 + random(26));
+  spawnFwRing(rk.x, rk.y, 76.0f, rk.col);
+
+  switch (rk.style) {
+    case 0: {  // Rainbow Chrysanthemum
+      for (int i = 0; i < 20; i++) {
+        float a = i * (2.0f * PI / 20.0f) + random(-8, 9) * 0.01f;
+        float sp = 4.6f + random(22) * 0.1f;
+        spawnFwPart(rk.x, rk.y, cosf(a) * sp, sinf(a) * sp, RAINBOW[i % 7], 28 + random(10), 5, true);
+      }
+      for (int i = 0; i < 10; i++) {
+        float a = i * (2.0f * PI / 10.0f) + 0.15f;
+        float sp = 2.4f + random(10) * 0.1f;
+        spawnFwPart(rk.x, rk.y, cosf(a) * sp, sinf(a) * sp, C_FACE, 22 + random(8), 4, false);
+      }
+      break;
+    }
+    case 1: {  // Giant Glowing 5-Pointed Star
+      for (int i = 0; i < 30; i++) {
+        float a = -PI / 2.0f + i * (2.0f * PI / 30.0f);
+        int seg = i % 6;
+        float rad = (seg == 0) ? 6.4f : (seg == 1 || seg == 5) ? 4.6f : (seg == 2 || seg == 4) ? 3.2f : 2.6f;
+        uint16_t c = (seg == 0) ? TFT_WHITE : ((i & 1) ? C_FACE : rk.col);
+        spawnFwPart(rk.x, rk.y, cosf(a) * rad, sinf(a) * rad, c, 32 + random(8), 5, true);
+      }
+      break;
+    }
+    case 2: {  // Double Neon Ring
+      uint16_t c1 = RAINBOW[4], c2 = RAINBOW[6];
+      if (random(2)) { c1 = RAINBOW[3]; c2 = RAINBOW[2]; }
+      spawnFwRing(rk.x, rk.y, 108.0f, c2);
+      for (int i = 0; i < 18; i++) {
+        float a = i * (2.0f * PI / 18.0f);
+        spawnFwPart(rk.x, rk.y, cosf(a) * 5.8f, sinf(a) * 5.8f, c1, 30, 5, true);
+      }
+      for (int i = 0; i < 12; i++) {
+        float a = i * (2.0f * PI / 12.0f) + 0.2f;
+        spawnFwPart(rk.x, rk.y, cosf(a) * 3.1f, sinf(a) * 3.1f, c2, 26, 4, true);
+      }
+      break;
+    }
+    default: {  // Giant Glowing Candy Heart
+      for (int i = 0; i < 28; i++) {
+        float t = i * (2.0f * PI / 28.0f);
+        float st = sinf(t);
+        float hx = 16.0f * st * st * st;
+        float hy = -(13.0f * cosf(t) - 5.0f * cosf(2.0f * t) - 2.0f * cosf(3.0f * t) - cosf(4.0f * t));
+        uint16_t c = (i % 3 == 0) ? TFT_WHITE : ((i & 1) ? C_STAR : RAINBOW[0]);
+        spawnFwPart(rk.x, rk.y, hx * 0.34f, hy * 0.34f, c, 34 + random(6), 5, true);
+      }
+      break;
+    }
+  }
+}
+
+static void drawFireworksBar() {
+  uint16_t barBg = tft.color565(20, 26, 74);
+  tft.fillRect(0, 0, SCREEN_W, BAR, barBg);
+  tft.fillRect(0, BAR - 2, SCREEN_W, 2, C_FACE);
+  drawHomeButton();
+
+  // Giant festive Grand Finale pill button in the center (3 glowing stars)
+  int bx = 290, bw = 220, by = 7, bh = BAR - 16;
+  tft.fillRoundRect(bx, by, bw, bh, 22, TFT_WHITE);
+  tft.fillRoundRect(bx + 3, by + 3, bw - 6, bh - 6, 19, RAINBOW[6]);
+  drawStar(bx + 52, by + bh / 2, 16, C_FACE, C_FACE_EDGE);
+  drawStar(bx + bw / 2, by + bh / 2, 20, C_FACE, C_FACE_EDGE);
+  drawStar(bx + bw - 52, by + bh / 2, 16, C_FACE, C_FACE_EDGE);
+}
+
+static void renderFireworksFrame() {
+  bool off = offscreenBegin();
+  if (!off) tft.startWrite();
+
+  uint16_t sky  = gfx->color565(8, 12, 38);
+  uint16_t glow = gfx->color565(18, 26, 68);
+  gfx->fillRect(0, BAR, SCREEN_W, SCREEN_H - BAR, sky);
+  gfx->fillRect(0, SCREEN_H - 42, SCREEN_W, 42, glow);
+
+  // Smiling glowing crescent moon in upper-right sky
+  gfx->fillCircle(728, BAR + 54, 30, C_FACE);
+  gfx->fillCircle(742, BAR + 46, 26, sky);
+
+  // Twinkling background stars
+  uint8_t tick = (uint8_t)(millis() >> 7);
+  for (int i = 0; i < MAX_FW_STARS; i++) {
+    uint8_t b = (tick + fwStarPhase[i]) & 7;
+    uint16_t sc = (b == 0) ? TFT_WHITE : (b < 4 ? gfx->color565(200, 225, 255) : gfx->color565(95, 118, 180));
+    int r = (b == 0) ? 3 : 2;
+    gfx->fillCircle(fwStarX[i], fwStarY[i], r, sc);
+  }
+
+  // Expanding shockwave rings
+  for (int i = 0; i < MAX_FW_RINGS; i++) {
+    if (!fwRings[i].active) continue;
+    int rx = (int)fwRings[i].x, ry = (int)fwRings[i].y, rr = (int)fwRings[i].r;
+    if (ry - rr >= BAR) {
+      gfx->drawCircle(rx, ry, rr, fwRings[i].col);
+      if (rr > 2) gfx->drawCircle(rx, ry, rr - 1, TFT_WHITE);
+    }
+  }
+
+  // Rising comet rockets
+  for (int i = 0; i < MAX_FW_ROCKETS; i++) {
+    if (!fwRockets[i].active) continue;
+    int rx = (int)fwRockets[i].x, ry = (int)fwRockets[i].y;
+    int tx = (int)(fwRockets[i].x - fwRockets[i].vx * 2.5f);
+    int ty = (int)(fwRockets[i].y - fwRockets[i].vy * 2.5f);
+    gfx->drawWideLine(rx, ry, tx, ty, 4, C_FACE);
+    gfx->fillCircle(rx, ry, 6, TFT_WHITE);
+    gfx->fillCircle(rx, ry, 4, fwRockets[i].col);
+  }
+
+  // Glowing burst & magic-wand particles
+  for (int i = 0; i < MAX_FW_PARTS; i++) {
+    const FwPart &p = fwParts[i];
+    if (p.life == 0) continue;
+    int px = (int)p.x, py = (int)p.y;
+    if (py < BAR + 2 || py >= SCREEN_H || px < 0 || px >= SCREEN_W) continue;
+    int r = max(1, (int)((int)p.sz * p.life / p.maxLife));
+    bool flash = p.sparkle && ((p.life & 3) == 0);
+    gfx->fillCircle(px, py, r, flash ? TFT_WHITE : p.col);
+    if (r >= 3) gfx->fillCircle(px, py, 1, TFT_WHITE);
+  }
+
+  if (off) offscreenShow(BAR, SCREEN_H - BAR);
+  else tft.endWrite();
+}
+
+static void startFireworks() {
+  for (int i = 0; i < MAX_FW_ROCKETS; i++) fwRockets[i].active = false;
+  for (int i = 0; i < MAX_FW_PARTS; i++) fwParts[i].life = 0;
+  for (int i = 0; i < MAX_FW_RINGS; i++) fwRings[i].active = false;
+  for (int i = 0; i < MAX_FW_STARS; i++) {
+    fwStarX[i] = 16 + random(SCREEN_W - 32);
+    fwStarY[i] = BAR + 14 + random(SCREEN_H - BAR - 70);
+    fwStarPhase[i] = random(8);
+  }
+  fwLastWandX = fwLastWandY = -100;
+  fwFrameMs = 0;
+  // Launch a joyful 2-rocket welcome show right away!
+  fwFinaleLeft = 2;
+  fwFinaleNextMs = millis() + 80;
+
+  tft.startWrite();
+  drawFireworksBar();
+  tft.endWrite();
+  renderFireworksFrame();
+}
+
+static void fireworksTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
+  if (homePressed(pressed, tx, ty)) {
+    fwFinaleLeft = 0;
+    playSound(SND_TAP);
+    enterApp(APP_HOME);
+    return;
+  }
+
+  // Grand Finale button in the center of the top bar
+  if (pressed && ty < BAR && tx >= 285 && tx <= 515) {
+    fwFinaleLeft = 6;
+    fwFinaleNextMs = millis();
+    playSound(SND_WIN);
+    return;
+  }
+
+  uint32_t now = millis();
+
+  // Tap in sky launches a rocket; dragging draws rainbow magic-wand fairy dust
+  if (pressed && ty >= BAR) {
+    launchFirework(tx, ty);
+    fwLastWandX = tx;
+    fwLastWandY = ty;
+  } else if (touching && ty >= BAR) {
+    int dx = tx - fwLastWandX, dy = ty - fwLastWandY;
+    if (dx * dx + dy * dy >= 100) {
+      fwLastWandX = tx;
+      fwLastWandY = ty;
+      for (int k = 0; k < 3; k++) {
+        float a = random(628) * 0.01f;
+        float sp = 0.8f + random(18) * 0.1f;
+        spawnFwPart(tx + random(-6, 7), ty + random(-6, 7), cosf(a) * sp, sinf(a) * sp - 0.6f,
+                    RAINBOW[random(7)], 16 + random(10), 4, true);
+      }
+      if (now - fwWandSndMs > 150) {
+        fwWandSndMs = now;
+        playSound(SND_COLOR, 95 + random(40));
+      }
+    }
+  } else {
+    fwLastWandX = fwLastWandY = -100;
+  }
+
+  // Staggered Grand Finale salvo
+  if (fwFinaleLeft > 0 && now >= fwFinaleNextMs) {
+    int32_t fx = 110 + random(SCREEN_W - 220);
+    int32_t fy = BAR + 68 + random(190);
+    launchFirework(fx, fy);
+    fwFinaleLeft--;
+    fwFinaleNextMs = now + 220;
+  }
+
+  // Fixed ~30 FPS physics & off-screen sprite blit
+  if (now - fwFrameMs < 32) return;
+  fwFrameMs = now;
+
+  for (int i = 0; i < MAX_FW_ROCKETS; i++) {
+    if (!fwRockets[i].active) continue;
+    fwRockets[i].x += fwRockets[i].vx;
+    fwRockets[i].y += fwRockets[i].vy;
+    // Sparkling gold tail drop
+    spawnFwPart(fwRockets[i].x, fwRockets[i].y + 4, random(-10, 11) * 0.08f, 0.8f, C_FACE, 9, 3, false);
+    if (fwRockets[i].y <= fwRockets[i].ty) {
+      fwRockets[i].active = false;
+      explodeFirework(fwRockets[i]);
+    }
+  }
+
+  for (int i = 0; i < MAX_FW_RINGS; i++) {
+    if (!fwRings[i].active) continue;
+    fwRings[i].r += 6.5f;
+    if (fwRings[i].r >= fwRings[i].maxR) fwRings[i].active = false;
+  }
+
+  for (int i = 0; i < MAX_FW_PARTS; i++) {
+    if (fwParts[i].life == 0) continue;
+    fwParts[i].x += fwParts[i].vx;
+    fwParts[i].y += fwParts[i].vy;
+    fwParts[i].vx *= 0.96f;
+    fwParts[i].vy = fwParts[i].vy * 0.96f + 0.14f;  // gentle sparkle gravity
+    fwParts[i].life--;
+  }
+
+  renderFireworksFrame();
+}
+
 // ---------------------------------------------------------------- main
 static bool wasTouching = false;
 
@@ -2088,7 +2726,9 @@ void loop() {
     case APP_DRAW: drawTick(touching, pressed, tx, ty); break;
     case APP_BUBBLES: bubblesTick(touching, pressed, tx, ty); break;
     case APP_MEMORY: memoryTick(pressed, tx, ty); break;
+    case APP_PIANO: pianoTick(touching, pressed, tx, ty); break;
+    case APP_FIREWORKS: fireworksTick(touching, pressed, tx, ty); break;
     case APP_GALLERY: galleryTick(pressed, tx, ty); break;
   }
-  delay(app == APP_BUBBLES || app == APP_DRAW ? 2 : 10);
+  delay(app == APP_BUBBLES || app == APP_DRAW || app == APP_PIANO || app == APP_FIREWORKS ? 2 : 10);
 }

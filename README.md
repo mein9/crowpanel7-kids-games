@@ -12,7 +12,7 @@ pictures, big touch targets, and a confetti party for every win.
 
 ## Games
 
-A home screen with four big tiles. A house button (top left) in each game goes back home.
+A bright sunny home screen with six big glossy tiles. A house button (top left) in each game goes back home.
 
 - **Maze**: drag the character to the pink star. The cat, car and dino take turns,
   gliding from square to square and leaving a rainbow trail. Each win makes the
@@ -33,6 +33,15 @@ A home screen with four big tiles. A house button (top left) in each game goes b
   **L / M / H** in the top bar set how many pairs: L switches between 2 and 3,
   M between 3 and 4, and H between 5 and 6. On L, a wrong pair stays face up a
   little longer.
+- **Piano**: an 8-key rainbow xylophone (`C5`–`C6`) with tap and drag glissando,
+  glowing key flashes, 3 fun voices (xylophone, bouncy boing, and silly slide),
+  and a music-note button that plays *Twinkle Twinkle Little Star* and *Mary Had
+  a Little Lamb* while lighting up each key in time.
+- **Fireworks**: a high-contrast starry night sky rendered tear-free off-screen.
+  Tap anywhere to launch glowing rockets that burst into 4 cycling rainbow styles
+  (chrysanthemum, 5-point star, double neon ring, and giant glowing heart), drag
+  across the sky to draw sparkling magic-wand fairy dust, or tap the center
+  3-star button for a 6-rocket Grand Finale salvo.
 
 Both games remember their difficulty after the board is unplugged. Maze starts
 on L and Memory on M.
