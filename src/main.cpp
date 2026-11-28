@@ -130,26 +130,39 @@ static void offscreenShow(int y0, int h) {
 static Preferences prefs;  // settings kept in flash (sound, brightness, difficulty)
 
 // ---------------------------------------------------------------- colors
+// Bare RGB565 TFT panels on the basic CrowPanel 7.0 have a low native gamma
+// (~1.3-1.4) that lifts shadows to slate-blue and crushes bright pastels toward
+// flat white. Pre-compensating with a ~2.05 gamma LUT restores deep darks,
+// true reds/purples, and lush jewel-toned saturation across every game.
+static uint8_t GAMMA_LUT[256];
 static uint16_t C_BG, C_BAR, C_FLOOR, C_WALL, C_FACE, C_FACE_EDGE, C_DARK, C_STAR, C_STAR_EDGE;
 static uint16_t RAINBOW[7];
 
+static uint16_t pcol(uint8_t r, uint8_t g, uint8_t b) {
+  return tft.color565(GAMMA_LUT[r], GAMMA_LUT[g], GAMMA_LUT[b]);
+}
+
 static void initColors() {
-  C_BG        = tft.color565(96, 200, 255);   // bright sunny sky blue
-  C_BAR       = tft.color565(48, 158, 255);   // vivid azure header bar
-  C_FLOOR     = tft.color565(255, 253, 242);  // crisp warm cream
-  C_WALL      = tft.color565(106, 52, 224);   // vibrant electric grape
-  C_FACE      = tft.color565(255, 222, 0);    // bright sunshine gold
-  C_FACE_EDGE = tft.color565(245, 130, 0);    // rich tangerine edge
-  C_DARK      = tft.color565(36, 24, 58);     // deep berry ink
-  C_STAR      = tft.color565(255, 72, 168);   // vibrant candy pink star
-  C_STAR_EDGE = tft.color565(225, 18, 112);   // deep berry pink edge
-  RAINBOW[0] = tft.color565(255, 52, 74);     // bright coral red
-  RAINBOW[1] = tft.color565(255, 146, 16);    // vivid tangerine orange
-  RAINBOW[2] = tft.color565(255, 224, 0);     // bright lemon yellow
-  RAINBOW[3] = tft.color565(42, 214, 78);     // bright spring green
-  RAINBOW[4] = tft.color565(20, 166, 255);    // electric sky blue
-  RAINBOW[5] = tft.color565(132, 74, 255);    // vibrant violet
-  RAINBOW[6] = tft.color565(255, 68, 206);    // hot candy magenta
+  for (int i = 0; i < 256; i++) {
+    float v = powf(i / 255.0f, 2.05f) * 255.0f;
+    GAMMA_LUT[i] = (uint8_t)constrain((int)lroundf(v), 0, 255);
+  }
+  C_BG        = pcol(108, 206, 255);  // rich sunny Mario-sky blue
+  C_BAR       = pcol(56, 152, 255);   // deep vibrant azure top bar
+  C_FLOOR     = pcol(255, 250, 232);  // warm bright ivory
+  C_WALL      = pcol(152, 34, 248);   // true deep royal purple (not washed blue)
+  C_FACE      = pcol(255, 224, 0);    // electric sunshine gold
+  C_FACE_EDGE = pcol(245, 138, 0);    // rich tangerine edge
+  C_DARK      = pcol(36, 20, 56);     // crisp deep ink black
+  C_STAR      = pcol(255, 58, 172);   // vivid candy pink star
+  C_STAR_EDGE = pcol(215, 16, 118);   // deep berry pink edge
+  RAINBOW[0] = pcol(255, 32, 46);     // pure fiery candy red
+  RAINBOW[1] = pcol(255, 142, 0);     // vivid tangerine orange
+  RAINBOW[2] = pcol(255, 226, 0);     // bright sunshine yellow
+  RAINBOW[3] = pcol(26, 224, 72);     // lush emerald spring green
+  RAINBOW[4] = pcol(0, 168, 255);     // electric sky blue
+  RAINBOW[5] = pcol(166, 56, 255);    // true vibrant violet
+  RAINBOW[6] = pcol(255, 44, 196);    // hot neon magenta
 }
 
 // ---------------------------------------------------------------- sound
@@ -472,8 +485,8 @@ static void glintEye(int x, int y, int er) {
 }
 
 static void drawCat(int cx, int cy, int r) {
-  uint16_t fur = gfx->color565(255, 160, 60), edge = gfx->color565(200, 110, 30);
-  uint16_t pink = gfx->color565(255, 140, 170);
+  uint16_t fur = pcol(255, 156, 36), edge = pcol(210, 96, 16);
+  uint16_t pink = pcol(255, 118, 168);
   int hr = r * 0.78f, hy = cy + r * 0.12f;
   // ears (outer, then pink inside)
   for (int s = -1; s <= 1; s += 2) {
@@ -498,8 +511,8 @@ static void drawCat(int cx, int cy, int r) {
 }
 
 static void drawCar(int cx, int cy, int r) {
-  uint16_t red = gfx->color565(240, 60, 60), glass = gfx->color565(170, 225, 255);
-  uint16_t gray = gfx->color565(190, 190, 200), yellow = gfx->color565(255, 230, 80);
+  uint16_t red = pcol(252, 34, 44), glass = pcol(162, 228, 255);
+  uint16_t gray = pcol(196, 198, 212), yellow = pcol(255, 232, 48);
   int bw = r * 1.8f, bh = r * 0.55f;
   int bx = cx - bw / 2, by = cy - bh / 2 + r * 0.15f;
   int cw = r * 1.0f, ch = r * 0.5f;
@@ -519,8 +532,8 @@ static void drawCar(int cx, int cy, int r) {
 }
 
 static void drawDino(int cx, int cy, int r) {
-  uint16_t g = gfx->color565(90, 200, 90), gd = gfx->color565(40, 140, 60);
-  uint16_t belly = gfx->color565(200, 240, 170);
+  uint16_t g = pcol(52, 214, 72), gd = pcol(24, 152, 48);
+  uint16_t belly = pcol(196, 246, 150);
   // back spikes first, body covers their bases
   for (int i = 0; i < 3; i++) {
     int x = cx - r * 0.5f + i * r * 0.22f;
@@ -808,7 +821,7 @@ static bool newPressed(bool pressed, int32_t tx, int32_t ty) {
 }
 
 static void drawHeart(int cx, int cy, int r) {
-  uint16_t col = gfx->color565(255, 58, 118);
+  uint16_t col = pcol(255, 36, 98);
   gfx->fillCircle(cx - r * 0.45f, cy - r * 0.2f, r * 0.5f, col);
   gfx->fillCircle(cx + r * 0.45f, cy - r * 0.2f, r * 0.5f, col);
   gfx->fillTriangle(cx - r * 0.93f, cy - r * 0.02f, cx + r * 0.93f, cy - r * 0.02f, cx, cy + r * 0.9f, col);
@@ -920,19 +933,24 @@ static void drawCloud(int cx, int cy, int s, uint16_t col) {
 static void drawHome() {
   static const char *labels[HOME_N] = {"Maze", "Draw", "Bubbles", "Memory", "Piano", "Fireworks"};
   uint16_t fills[HOME_N] = {
-    tft.color565(234, 212, 255),  // Maze: vivid lavender cream
-    tft.color565(255, 232, 182),  // Draw: warm sunny peach
-    tft.color565(198, 246, 255),  // Bubbles: crisp aqua ice
-    tft.color565(255, 212, 236),  // Memory: cotton-candy pink
-    tft.color565(228, 255, 194),  // Piano: sunny lime-cream
-    tft.color565(24, 22, 74)      // Fireworks: rich midnight indigo
+    pcol(224, 194, 255),  // Maze: lush candy lavender
+    pcol(255, 220, 156),  // Draw: warm sunny peach-gold
+    pcol(174, 236, 255),  // Bubbles: crisp vivid aqua
+    pcol(255, 196, 230),  // Memory: juicy cotton-candy pink
+    pcol(196, 250, 168),  // Piano: bright fresh spring-mint
+    pcol(20, 18, 66)      // Fireworks: deep velvety night indigo
   };
   uint16_t borders[HOME_N] = {C_WALL, RAINBOW[1], RAINBOW[4], RAINBOW[6], RAINBOW[3], RAINBOW[0]};
-  uint16_t skyCloud = tft.color565(168, 230, 255);
-  uint16_t tileShadow = tft.color565(48, 146, 222);
+  uint16_t skyCloud = pcol(188, 236, 255);
+  uint16_t tileShadow = pcol(48, 134, 218);
 
   tft.startWrite();
-  tft.fillScreen(C_BG);
+  // Smooth sunny sky gradient from rich azure top to crisp bright horizon
+  for (int y = 0; y < SCREEN_H; y += 4) {
+    uint8_t r = 74 + (y * 62) / SCREEN_H;
+    uint8_t g = 178 + (y * 46) / SCREEN_H;
+    tft.fillRect(0, y, SCREEN_W, 4, pcol(r, g, 255));
+  }
   // Cheerful fluffy clouds in the sunny sky background
   drawCloud(135, 58, 24, skyCloud);
   drawCloud(400, 62, 26, skyCloud);
@@ -1946,7 +1964,7 @@ static void renderBubble(lgfx::LovyanGFX &g, const Bubble &b, int ox, int oy) {
 static void startBubbles() {
   patch.setPsram(true);
   patch.setColorDepth(16);
-  C_BUB_BG = tft.color565(230, 245, 255);
+  C_BUB_BG = pcol(156, 228, 255);
   tft.startWrite();
   tft.fillScreen(C_BUB_BG);
   drawPlainBar();
@@ -2045,7 +2063,7 @@ static void drawCard(int i) {
   tft.startWrite();
   if (memState[i] == 0) {
     tft.fillRoundRect(x, y, cardW, cardH, 20, C_WALL);
-    tft.fillRoundRect(x + 10, y + 10, cardW - 20, cardH - 20, 14, tft.color565(150, 100, 220));
+    tft.fillRoundRect(x + 10, y + 10, cardW - 20, cardH - 20, 14, pcol(176, 86, 248));
     tft.setFont(&fonts::FreeSansBold24pt7b);
     tft.setTextDatum(textdatum_t::middle_center);
     tft.setTextColor(TFT_WHITE);
@@ -2175,7 +2193,7 @@ static int pianoVoiceBtnX(int m) { return 255 + m * 104; }
 static const int PIANO_SONG_BX = SCREEN_W - 60;
 
 static uint16_t pianoKeyColor(int i) {
-  return i < 7 ? RAINBOW[i] : tft.color565(255, 64, 132);
+  return i < 7 ? RAINBOW[i] : pcol(255, 52, 134);
 }
 
 static void drawPianoBar() {
@@ -2222,10 +2240,10 @@ static void drawPianoBar() {
 
 static void drawPianoKey(int i, bool lit) {
   int x = pianoKeyX(i), y = pianoKeyY(i), h = pianoKeyH(i);
-  uint16_t bg = tft.color565(242, 250, 255);
+  uint16_t bg = pcol(76, 98, 184);
   uint16_t col = pianoKeyColor(i);
-  uint16_t rail = tft.color565(228, 198, 152);
-  uint16_t shadow = tft.color565(186, 214, 236);
+  uint16_t rail = pcol(226, 176, 104);
+  uint16_t shadow = pcol(36, 48, 110);
 
   // Clear star halo zone above the key cleanly
   int starTop = max(BAR + 1, y - 34);
@@ -2284,8 +2302,8 @@ static void startPiano() {
     pianoLitUntil[i] = 0;
     pianoLitState[i] = false;
   }
-  uint16_t bg = tft.color565(242, 250, 255);
-  uint16_t rail = tft.color565(228, 198, 152);
+  uint16_t bg = pcol(76, 98, 184);
+  uint16_t rail = pcol(226, 176, 104);
   tft.startWrite();
   tft.fillScreen(bg);
   tft.fillRoundRect(6, 164, SCREEN_W - 12, 22, 10, rail);
@@ -2499,7 +2517,7 @@ static void explodeFirework(const FwRocket &rk) {
 }
 
 static void drawFireworksBar() {
-  uint16_t barBg = tft.color565(20, 26, 74);
+  uint16_t barBg = pcol(28, 34, 96);
   tft.fillRect(0, 0, SCREEN_W, BAR, barBg);
   tft.fillRect(0, BAR - 2, SCREEN_W, 2, C_FACE);
   drawHomeButton();
@@ -2517,8 +2535,8 @@ static void renderFireworksFrame() {
   bool off = offscreenBegin();
   if (!off) tft.startWrite();
 
-  uint16_t sky  = gfx->color565(8, 12, 38);
-  uint16_t glow = gfx->color565(18, 26, 68);
+  uint16_t sky  = pcol(14, 18, 56);
+  uint16_t glow = pcol(32, 40, 104);
   gfx->fillRect(0, BAR, SCREEN_W, SCREEN_H - BAR, sky);
   gfx->fillRect(0, SCREEN_H - 42, SCREEN_W, 42, glow);
 
@@ -2530,7 +2548,7 @@ static void renderFireworksFrame() {
   uint8_t tick = (uint8_t)(millis() >> 7);
   for (int i = 0; i < MAX_FW_STARS; i++) {
     uint8_t b = (tick + fwStarPhase[i]) & 7;
-    uint16_t sc = (b == 0) ? TFT_WHITE : (b < 4 ? gfx->color565(200, 225, 255) : gfx->color565(95, 118, 180));
+    uint16_t sc = (b == 0) ? TFT_WHITE : (b < 4 ? pcol(210, 232, 255) : pcol(120, 146, 210));
     int r = (b == 0) ? 3 : 2;
     gfx->fillCircle(fwStarX[i], fwStarY[i], r, sc);
   }
