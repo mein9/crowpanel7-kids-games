@@ -108,6 +108,104 @@ class LGFX : public lgfx::LGFX_Device {
 };
 
 static LGFX tft;
+
+// ---------------------------------------------------------------- 5-point multitouch tracker
+// GT911 natively tracks up to 5 simultaneous fingers with hardware IDs.
+// Tracking per finger lets every game support 5-finger play AND lets buttons
+// respond immediately to a new finger even while another finger/palm rests on screen.
+static const int MAX_TOUCH = 5;
+
+struct TouchPt {
+  int16_t id;
+  int32_t x, y;
+  int32_t prevX, prevY;
+  bool pressed;   // true only on the first frame this finger went down
+  bool ignored;   // true while this finger is suppressed until it lifts
+};
+
+struct TouchFrame {
+  TouchPt pts[MAX_TOUCH];
+  int count;
+  bool anyTouching() const { return count > 0; }
+};
+
+struct TrackedFinger {
+  bool active;
+  int16_t id;
+  int32_t x, y;
+  bool ignored;
+};
+
+static TrackedFinger trackedFingers[MAX_TOUCH] = {};
+static bool suppressNextAll = false;
+
+static void suppressActiveFingers() {
+  for (int i = 0; i < MAX_TOUCH; i++) {
+    if (trackedFingers[i].active) trackedFingers[i].ignored = true;
+  }
+  suppressNextAll = true;
+}
+
+static void suppressFinger(int16_t id) {
+  for (int i = 0; i < MAX_TOUCH; i++) {
+    if (trackedFingers[i].active && trackedFingers[i].id == id) {
+      trackedFingers[i].ignored = true;
+    }
+  }
+}
+
+static void pollTouches(TouchFrame &tf) {
+  lgfx::touch_point_t raw[MAX_TOUCH];
+  uint_fast8_t n = tft.getTouch(raw, MAX_TOUCH);
+  if (n > MAX_TOUCH) n = MAX_TOUCH;
+
+  bool seen[MAX_TOUCH] = {};
+  tf.count = 0;
+  for (int i = 0; i < (int)n; i++) {
+    int16_t id = (int16_t)raw[i].id;
+    int32_t rx = raw[i].x, ry = raw[i].y;
+
+    int slot = -1;
+    for (int s = 0; s < MAX_TOUCH; s++) {
+      if (trackedFingers[s].active && !seen[s] && trackedFingers[s].id == id) {
+        slot = s;
+        break;
+      }
+    }
+
+    bool isNew = (slot < 0);
+    int32_t px = rx, py = ry;
+    bool ign = false;
+    if (isNew) {
+      for (int s = 0; s < MAX_TOUCH; s++) {
+        if (!trackedFingers[s].active) { slot = s; break; }
+      }
+      if (slot < 0) continue;
+      trackedFingers[slot] = {true, id, rx, ry, false};
+    } else {
+      px = trackedFingers[slot].x;
+      py = trackedFingers[slot].y;
+      ign = trackedFingers[slot].ignored;
+      trackedFingers[slot].x = rx;
+      trackedFingers[slot].y = ry;
+    }
+    seen[slot] = true;
+
+    if (suppressNextAll) {
+      trackedFingers[slot].ignored = true;
+      ign = true;
+    }
+    tf.pts[tf.count++] = {id, rx, ry, px, py, isNew && !ign, ign};
+  }
+  suppressNextAll = false;
+
+  for (int s = 0; s < MAX_TOUCH; s++) {
+    if (trackedFingers[s].active && !seen[s]) {
+      trackedFingers[s].active = false;
+      trackedFingers[s].ignored = false;
+    }
+  }
+}
 // The shape helpers (stars, characters) draw onto *gfx: normally the screen,
 // or briefly an off-screen sprite so moving pieces can be drawn without blinking.
 static lgfx::LovyanGFX *gfx = &tft;
@@ -191,7 +289,7 @@ static const Tone T_TAP[]    = {{880, 880, 50, 45}};
 static const Tone T_COLOR[]  = {{1000, 1200, 50, 40}};
 static const Tone T_CLEAR[]  = {{300, 1300, 220, 45}};
 static const Tone T_START[]  = {{523, 523, 90, 55}, {659, 659, 90, 58}, {784, 784, 160, 65}};
-static const Tone T_XYLO[]   = {{523, 523, 210, 78}};
+static const Tone T_XYLO[]   = {{523, 523, 340, 78}};
 static const Tone T_BOING[]  = {{340, 760, 95, 70}, {760, 480, 110, 65}};
 static const Tone T_SILLY[]  = {{620, 1150, 65, 68}, {1150, 780, 85, 65}};
 static const Tone T_ROCKET[] = {{360, 1380, 190, 48}};
@@ -218,52 +316,141 @@ static void playSound(Snd id, uint16_t pitch = 100) {
   xQueueSend(soundQ, &r, 0);  // drop it if the queue is full rather than wait
 }
 
+// 6-voice polyphonic synth mixer so multi-finger piano chords, rapid bubble pops,
+// and multi-rocket fireworks all ring out cleanly together without cutting off.
 static void audioTask(void *) {
-  static int16_t buf[256 * 2];  // stereo frames
-  float phase = 0;
+  static const int MAX_VOICES = 6;
+  static const int CHUNK = 128;  // ~5.8 ms latency per mix buffer at 22050 Hz
+  struct Voice {
+    bool active;
+    uint8_t sndId;
+    uint16_t pitch;
+    uint8_t toneIdx;
+    int samplePos;
+    int totalSamples;
+    float phase;
+    uint32_t seq;
+  };
+  static int16_t buf[CHUNK * 2];  // stereo frames
+  Voice voices[MAX_VOICES] = {};
+  uint32_t seqCounter = 0;
   uint32_t noiseRng = 0x13579BDF;
-  SoundReq req;
-  for (;;) {
-    if (xQueueReceive(soundQ, &req, portMAX_DELAY) != pdTRUE) continue;
-    if (muted || req.id >= sizeof(MELODIES) / sizeof(MELODIES[0])) continue;
+  const int attackSamples = SAMPLE_RATE * 5 / 1000;
+
+  auto startVoice = [&](const SoundReq &req) {
+    if (muted || req.id >= sizeof(MELODIES) / sizeof(MELODIES[0])) return;
     const Melody &m = MELODIES[req.id];
-    bool abort = false;
-    for (int t = 0; t < m.count && !abort; t++) {
-      const Tone &tn = m.tones[t];
-      int total = SAMPLE_RATE * tn.ms / 1000;
-      int attack = SAMPLE_RATE * 5 / 1000;
-      float f0 = tn.f0 * req.pitch / 100.0f, f1 = tn.f1 * req.pitch / 100.0f;
-      for (int i = 0; i < total && !abort;) {
-        if (muted) { abort = true; break; }
-        int n = min(256, total - i);
-        for (int k = 0; k < n; k++, i++) {
-          float s = 0;
-          if (tn.f0) {
-            float pos = (float)i / total;
-            float f = f0 + (f1 - f0) * pos;
-            phase += 2 * PI * f / SAMPLE_RATE;
-            if (phase > 2 * PI) phase -= 2 * PI;
-            // soft attack, bell-like fade out
-            float env = i < attack ? (float)i / attack : (1 - pos) * (1 - pos) * 0.6f + (1 - pos) * 0.4f;
-            s = (sinf(phase) + 0.2f * sinf(2 * phase)) * env * tn.vol / 100.0f;
-            if (req.id == SND_BOOM) {
-              noiseRng = noiseRng * 1664525UL + 1013904223UL;
-              float crack = ((int32_t)(noiseRng >> 16) / 32768.0f) * env * 0.42f * tn.vol / 100.0f;
-              s = s * 0.65f + crack;
-            }
-          }
-          int16_t v = (int16_t)(s * masterVolume);
-          buf[2 * k] = v;
-          buf[2 * k + 1] = v;
+    int slot = -1;
+    // If the exact same interruptible sound+pitch is already playing, retrigger it cleanly
+    if (m.interruptible) {
+      for (int v = 0; v < MAX_VOICES; v++) {
+        if (voices[v].active && voices[v].sndId == req.id && voices[v].pitch == req.pitch) {
+          slot = v;
+          break;
         }
-        size_t written;
-        i2s_write(I2S_NUM_0, buf, n * 4, &written, portMAX_DELAY);
-        // a new sound cuts short a quick one (e.g. fast maze steps), never the win tune
-        if (muted || (m.interruptible && uxQueueMessagesWaiting(soundQ) > 0)) abort = true;
       }
     }
-    // Only clear DMA buffers when muted; tx_desc_auto_clear handles natural completion cleanly
-    if (muted) i2s_zero_dma_buffer(I2S_NUM_0);
+    if (slot < 0) {
+      for (int v = 0; v < MAX_VOICES; v++) {
+        if (!voices[v].active) { slot = v; break; }
+      }
+    }
+    if (slot < 0) {
+      // Steal oldest interruptible voice (or oldest overall as fallback)
+      uint32_t bestSeq = 0xFFFFFFFFUL;
+      for (int v = 0; v < MAX_VOICES; v++) {
+        if (MELODIES[voices[v].sndId].interruptible && voices[v].seq < bestSeq) {
+          bestSeq = voices[v].seq;
+          slot = v;
+        }
+      }
+      if (slot < 0) {
+        for (int v = 0; v < MAX_VOICES; v++) {
+          if (voices[v].seq < bestSeq) { bestSeq = voices[v].seq; slot = v; }
+        }
+      }
+    }
+    Voice &vc = voices[slot];
+    vc.active = true;
+    vc.sndId = req.id;
+    vc.pitch = req.pitch;
+    vc.toneIdx = 0;
+    vc.samplePos = 0;
+    vc.totalSamples = max(1, SAMPLE_RATE * (int)m.tones[0].ms / 1000);
+    vc.phase = 0.0f;
+    vc.seq = ++seqCounter;
+  };
+
+  for (;;) {
+    bool anyActive = false;
+    for (int v = 0; v < MAX_VOICES; v++) if (voices[v].active) { anyActive = true; break; }
+
+    SoundReq req;
+    if (!anyActive) {
+      // Idle: block with zero CPU usage until a sound arrives
+      if (xQueueReceive(soundQ, &req, portMAX_DELAY) != pdTRUE) continue;
+      if (muted) continue;
+      startVoice(req);
+    }
+
+    // Drain any simultaneous sounds queued (e.g. a 5-finger piano chord!)
+    while (xQueueReceive(soundQ, &req, 0) == pdTRUE) {
+      startVoice(req);
+    }
+
+    if (muted) {
+      for (int v = 0; v < MAX_VOICES; v++) voices[v].active = false;
+      i2s_zero_dma_buffer(I2S_NUM_0);
+      continue;
+    }
+
+    int vol = masterVolume;
+    for (int k = 0; k < CHUNK; k++) {
+      float mix = 0.0f;
+      for (int v = 0; v < MAX_VOICES; v++) {
+        Voice &vc = voices[v];
+        if (!vc.active) continue;
+        const Melody &m = MELODIES[vc.sndId];
+        const Tone &tn = m.tones[vc.toneIdx];
+        if (tn.f0) {
+          float pos = (float)vc.samplePos / vc.totalSamples;
+          float f0 = tn.f0 * vc.pitch / 100.0f;
+          float f1 = tn.f1 * vc.pitch / 100.0f;
+          float f = f0 + (f1 - f0) * pos;
+          vc.phase += 2.0f * PI * f / SAMPLE_RATE;
+          if (vc.phase > 2.0f * PI) vc.phase -= 2.0f * PI;
+          float env = vc.samplePos < attackSamples
+                          ? (float)vc.samplePos / attackSamples
+                          : (1.0f - pos) * (1.0f - pos) * 0.6f + (1.0f - pos) * 0.4f;
+          float s = (sinf(vc.phase) + 0.2f * sinf(2.0f * vc.phase)) * env * tn.vol / 100.0f;
+          if (vc.sndId == SND_BOOM) {
+            noiseRng = noiseRng * 1664525UL + 1013904223UL;
+            float crack = ((int32_t)(noiseRng >> 16) / 32768.0f) * env * 0.42f * tn.vol / 100.0f;
+            s = s * 0.65f + crack;
+          }
+          mix += s;
+        }
+        vc.samplePos++;
+        if (vc.samplePos >= vc.totalSamples) {
+          vc.toneIdx++;
+          if (vc.toneIdx >= m.count) {
+            vc.active = false;
+          } else {
+            vc.samplePos = 0;
+            vc.totalSamples = max(1, SAMPLE_RATE * (int)m.tones[vc.toneIdx].ms / 1000);
+          }
+        }
+      }
+      // Smooth soft-limiter so 5 simultaneous notes sound warm & loud without clipping
+      float limited = mix / (1.0f + fabsf(mix) * 0.35f);
+      int32_t iv = (int32_t)(limited * vol);
+      if (iv > 32767) iv = 32767;
+      else if (iv < -32768) iv = -32768;
+      buf[2 * k] = (int16_t)iv;
+      buf[2 * k + 1] = (int16_t)iv;
+    }
+    size_t written;
+    i2s_write(I2S_NUM_0, buf, CHUNK * 4, &written, portMAX_DELAY);
   }
 }
 
@@ -299,7 +486,7 @@ static void initSound() {
   }
   i2s_zero_dma_buffer(I2S_NUM_0);
 
-  soundQ = xQueueCreate(6, sizeof(SoundReq));
+  soundQ = xQueueCreate(16, sizeof(SoundReq));
   if (!soundQ) {
     Serial.println("Sound: queue create failed");
     i2s_driver_uninstall(I2S_NUM_0);
@@ -613,11 +800,18 @@ static void drawDiffButtons(int sel) {
   }
 }
 
-// which difficulty button was tapped, or -1
-static int diffPressed(bool pressed, int32_t tx, int32_t ty) {
-  if (!pressed || ty >= TOP - 8) return -1;
-  for (int l = 0; l < 3; l++)
-    if (abs(tx - diffBtnX(l)) < 28) return l;
+// which difficulty button was tapped, or -1 (works even with another finger on screen)
+static int diffPressed(const TouchFrame &tf) {
+  for (int i = 0; i < tf.count; i++) {
+    const TouchPt &p = tf.pts[i];
+    if (!p.pressed || p.ignored || p.y >= TOP - 8) continue;
+    for (int l = 0; l < 3; l++) {
+      if (abs(p.x - diffBtnX(l)) < 28) {
+        suppressFinger(p.id);
+        return l;
+      }
+    }
+  }
   return -1;
 }
 
@@ -811,13 +1005,25 @@ static uint8_t findTouch() {
 enum App { APP_HOME, APP_MAZE, APP_DRAW, APP_BUBBLES, APP_MEMORY, APP_PIANO, APP_FIREWORKS, APP_GALLERY };
 static App app = APP_HOME;
 static const int BAR = TOP - 8;  // height of the top bar
-static bool ignoreUntilRelease = false;
-
-static bool homePressed(bool pressed, int32_t tx, int32_t ty) {
-  return pressed && ty < BAR && tx < 74;
+static bool homePressed(const TouchFrame &tf) {
+  for (int i = 0; i < tf.count; i++) {
+    const TouchPt &p = tf.pts[i];
+    if (p.pressed && !p.ignored && p.y < BAR && p.x < 74) {
+      suppressFinger(p.id);
+      return true;
+    }
+  }
+  return false;
 }
-static bool newPressed(bool pressed, int32_t tx, int32_t ty) {
-  return pressed && ty < BAR && tx > SCREEN_W - 72;
+static bool newPressed(const TouchFrame &tf) {
+  for (int i = 0; i < tf.count; i++) {
+    const TouchPt &p = tf.pts[i];
+    if (p.pressed && !p.ignored && p.y < BAR && p.x > SCREEN_W - 72) {
+      suppressFinger(p.id);
+      return true;
+    }
+  }
+  return false;
 }
 
 static void drawHeart(int cx, int cy, int r) {
@@ -1072,7 +1278,7 @@ static void startFireworks();
 
 static void enterApp(App a) {
   app = a;
-  ignoreUntilRelease = true;
+  suppressActiveFingers();
   switch (a) {
     case APP_HOME: drawHome(); break;
     case APP_MAZE: startMaze(); break;
@@ -1085,51 +1291,58 @@ static void enterApp(App a) {
   }
 }
 
-static void homeTick(bool pressed, int32_t tx, int32_t ty) {
-  if (!pressed) return;
-  int sx = tx - SOUND_BX, sy = ty - SOUND_BY;
-  if (sx * sx + sy * sy < 34 * 34) {
-    setMuted(!muted);
-    tft.startWrite();
-    drawSoundButton();
-    tft.endWrite();
-    playSound(SND_TAP);  // only heard when sound was just turned on
-    return;
-  }
-  for (int l = 0; l < 3; l++) {
-    int bx = tx - brightBtnX(l), by = ty - BRIGHT_BY;
-    if (bx * bx + by * by < 27 * 27) {  // pick a brightness
-      if (l != brightLevel) {
-        setBrightLevel(l);
-        tft.startWrite();
-        drawBrightButtons();
-        tft.endWrite();
-      }
-      playSound(SND_TAP);
+static void homeTick(const TouchFrame &tf) {
+  for (int i = 0; i < tf.count; i++) {
+    const TouchPt &p = tf.pts[i];
+    if (!p.pressed || p.ignored) continue;
+    int32_t tx = p.x, ty = p.y;
+    int sx = tx - SOUND_BX, sy = ty - SOUND_BY;
+    if (sx * sx + sy * sy < 34 * 34) {
+      suppressFinger(p.id);
+      setMuted(!muted);
+      tft.startWrite();
+      drawSoundButton();
+      tft.endWrite();
+      playSound(SND_TAP);  // only heard when sound was just turned on
       return;
     }
-  }
-  for (int l = 0; l < 3; l++) {
-    int vx = tx - volBtnX(l), vy = ty - SOUND_BY;
-    if (vx * vx + vy * vy < 27 * 27) {  // pick a volume (also un-mutes)
-      bool changed = (l != volumeLevel) || muted;
-      if (l != volumeLevel) setVolumeLevel(l);
-      if (muted) setMuted(false);
-      if (changed) {
-        tft.startWrite();
-        drawSoundButton();
-        tft.endWrite();
+    for (int l = 0; l < 3; l++) {
+      int bx = tx - brightBtnX(l), by = ty - BRIGHT_BY;
+      if (bx * bx + by * by < 27 * 27) {  // pick a brightness
+        suppressFinger(p.id);
+        if (l != brightLevel) {
+          setBrightLevel(l);
+          tft.startWrite();
+          drawBrightButtons();
+          tft.endWrite();
+        }
+        playSound(SND_TAP);
+        return;
       }
-      playSound(SND_TAP);  // test blip at the new volume
-      return;
     }
-  }
-  for (int i = 0; i < HOME_N; i++) {
-    if (tx >= tileX(i) && tx < tileX(i) + TILE_W && ty >= tileY(i) && ty < tileY(i) + TILE_H) {
-      static const App apps[HOME_N] = {APP_MAZE, APP_DRAW, APP_BUBBLES, APP_MEMORY, APP_PIANO, APP_FIREWORKS};
-      playSound(SND_TAP);
-      enterApp(apps[i]);
-      return;
+    for (int l = 0; l < 3; l++) {
+      int vx = tx - volBtnX(l), vy = ty - SOUND_BY;
+      if (vx * vx + vy * vy < 27 * 27) {  // pick a volume (also un-mutes)
+        suppressFinger(p.id);
+        bool changed = (l != volumeLevel) || muted;
+        if (l != volumeLevel) setVolumeLevel(l);
+        if (muted) setMuted(false);
+        if (changed) {
+          tft.startWrite();
+          drawSoundButton();
+          tft.endWrite();
+        }
+        playSound(SND_TAP);  // test blip at the new volume
+        return;
+      }
+    }
+    for (int t = 0; t < HOME_N; t++) {
+      if (tx >= tileX(t) && tx < tileX(t) + TILE_W && ty >= tileY(t) && ty < tileY(t) + TILE_H) {
+        static const App apps[HOME_N] = {APP_MAZE, APP_DRAW, APP_BUBBLES, APP_MEMORY, APP_PIANO, APP_FIREWORKS};
+        playSound(SND_TAP);
+        enterApp(apps[t]);
+        return;
+      }
     }
   }
 }
@@ -1143,10 +1356,10 @@ static void startMaze() {
   drawMaze();
 }
 
-static void mazeTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
-  if (homePressed(pressed, tx, ty)) { playSound(SND_TAP); enterApp(APP_HOME); return; }
-  if (newPressed(pressed, tx, ty)) { playSound(SND_TAP); startMaze(); return; }
-  int dl = diffPressed(pressed, tx, ty);
+static void mazeTick(const TouchFrame &tf) {
+  if (homePressed(tf)) { playSound(SND_TAP); enterApp(APP_HOME); return; }
+  if (newPressed(tf)) { playSound(SND_TAP); startMaze(); return; }
+  int dl = diffPressed(tf);
   if (dl >= 0) {
     playSound(SND_TAP);
     if (dl != mazeDiff) {  // new difficulty: a new maze at the smallest size of that range
@@ -1157,24 +1370,30 @@ static void mazeTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
     }
     return;
   }
-  if (!touching || ty < oy || tx < ox || millis() - lastStep < 70) return;
-  int cx = (tx - ox) / cell;
-  int cy = (ty - oy) / cell;
-  if (cx < 0 || cy < 0 || cx >= cols || cy >= rows || (cx == px && cy == py)) return;
-  // forgiving: follow the finger if it's within 2 steps along the path
-  int d = firstStepToward(cx, cy, 2);
-  if (d < 0) return;
+  if (millis() - lastStep < 70) return;
+  // Check all active non-ignored fingers so a resting hand on a wall never blocks steering
+  int moveDir = -1;
+  for (int i = tf.count - 1; i >= 0; i--) {
+    const TouchPt &p = tf.pts[i];
+    if (p.ignored || p.y < oy || p.x < ox) continue;
+    int cx = (p.x - ox) / cell;
+    int cy = (p.y - oy) / cell;
+    if (cx < 0 || cy < 0 || cx >= cols || cy >= rows || (cx == px && cy == py)) continue;
+    int d = firstStepToward(cx, cy, 2);
+    if (d >= 0) { moveDir = d; break; }
+  }
+  if (moveDir < 0) return;
   // each step plays the next note of a little pentatonic tune
   static const uint8_t STEP_PITCH[5] = {100, 112, 126, 150, 168};
   playSound(SND_STEP, STEP_PITCH[steps % 5]);
-  movePlayer(d);
+  movePlayer(moveDir);
   lastStep = millis();
   if (px == gx && py == gy) {
     playSound(SND_WIN);
     celebrate();
     if (level < BAND_LAST[mazeDiff]) level++;
     startMaze();
-    ignoreUntilRelease = true;
+    suppressActiveFingers();
   }
 }
 
@@ -1182,8 +1401,11 @@ static void mazeTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
 static const int NSW = 9;  // 7 rainbow, dark, eraser (white = the paper)
 static const int PAPER = NSW - 1;
 static int drawCol = 0;
-static bool stroking = false;
-static int lastX, lastY;
+struct DrawStroke { bool active; int16_t id; int32_t lastX, lastY; };
+static DrawStroke drawStrokes[MAX_TOUCH] = {};
+static void resetDrawStrokes() {
+  for (int i = 0; i < MAX_TOUCH; i++) drawStrokes[i].active = false;
+}
 
 static uint16_t swatchColor(int i) {
   if (i < 7) return RAINBOW[i];
@@ -1578,7 +1800,7 @@ static void startDraw() {
   gfx->fillScreen(TFT_WHITE);
   renderDrawBar();
   if (off) offscreenShow(0, SCREEN_H);
-  stroking = false;
+  resetDrawStrokes();
 }
 
 // keep an exact copy of the drawing on screen before the gallery covers it
@@ -1591,8 +1813,8 @@ static void backupCanvas() {
 // just opened from it (in canvasIdx). Built off-screen, then shown in one go.
 static void resumeDraw(bool fromBackup) {
   app = APP_DRAW;
-  ignoreUntilRelease = true;
-  stroking = false;
+  suppressActiveFingers();
+  resetDrawStrokes();
   clearArmed = false;
   bool off = offscreenBegin();
   if (fromBackup && haveBackup) {
@@ -1625,22 +1847,30 @@ static void showSaved(bool ok) {
   tft.endWrite();
 }
 
-static bool barButtonPressed(bool pressed, int32_t tx, int32_t ty, int bx) {
-  int dx = tx - bx, dy = ty - BAR / 2;
-  return pressed && ty < BAR && dx * dx + dy * dy < 30 * 30;
+static bool barButtonPressed(const TouchFrame &tf, int bx) {
+  for (int i = 0; i < tf.count; i++) {
+    const TouchPt &p = tf.pts[i];
+    if (!p.pressed || p.ignored || p.y >= BAR) continue;
+    int dx = p.x - bx, dy = p.y - BAR / 2;
+    if (dx * dx + dy * dy < 30 * 30) {
+      suppressFinger(p.id);
+      return true;
+    }
+  }
+  return false;
 }
 
-static void drawTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
+static void drawTick(const TouchFrame &tf) {
   if (clearArmed && millis() - clearArmedAt > CLEAR_ARM_MS) disarmClear();
-  if (homePressed(pressed, tx, ty)) { clearArmed = false; playSound(SND_TAP); enterApp(APP_HOME); return; }
-  if (newPressed(pressed, tx, ty)) {
-    stroking = false;
-    ignoreUntilRelease = true;
+  if (homePressed(tf)) { clearArmed = false; resetDrawStrokes(); playSound(SND_TAP); enterApp(APP_HOME); return; }
+  if (newPressed(tf)) {
+    resetDrawStrokes();
     if (clearArmed) {
       disarmClear();
       playSound(SND_CLEAR);
       tft.fillRect(0, BAR, SCREEN_W, SCREEN_H - BAR, TFT_WHITE);
       if (canvasIdx) memset(canvasIdx, PAPER, CANVAS_PX);
+      suppressActiveFingers();
     } else {
       clearArmed = true;
       clearArmedAt = millis();
@@ -1651,61 +1881,111 @@ static void drawTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
     }
     return;
   }
-  if (pressed) disarmClear();
-  if (barButtonPressed(pressed, tx, ty, SAVE_BX)) {
-    stroking = false;
+  bool anyNewPress = false;
+  for (int i = 0; i < tf.count; i++) {
+    if (tf.pts[i].pressed && !tf.pts[i].ignored) { anyNewPress = true; break; }
+  }
+  if (anyNewPress) disarmClear();
+  if (barButtonPressed(tf, SAVE_BX)) {
+    resetDrawStrokes();
     if (!canvasIdx) { playSound(SND_NOPE); return; }
     if (canvasBlank(canvasIdx)) { playSound(SND_NOPE); return; }  // nothing drawn yet
     bool ok = saveDrawing(canvasIdx);
     playSound(ok ? SND_MATCH : SND_NOPE);
     showSaved(ok);
-    ignoreUntilRelease = true;
+    suppressActiveFingers();
     return;
   }
-  if (barButtonPressed(pressed, tx, ty, GALLERY_BX)) {
-    stroking = false;
+  if (barButtonPressed(tf, GALLERY_BX)) {
+    resetDrawStrokes();
     if (!canvasIdx) { playSound(SND_NOPE); return; }
     playSound(SND_TAP);
     backupCanvas();  // keep the current drawing for when we come back
     startGallery();
     return;
   }
-  if (pressed && ty < BAR) {
+  // Check top-bar color swatches for any newly-pressed finger (works even while painting with other hand!)
+  for (int i = 0; i < tf.count; i++) {
+    const TouchPt &p = tf.pts[i];
+    if (!p.pressed || p.ignored || p.y >= BAR) continue;
     int best = -1, bestD = 26 * 26;
-    for (int i = 0; i < NSW; i++) {
-      int dx = tx - swatchX(i), dy = ty - BAR / 2;
-      if (dx * dx + dy * dy < bestD) { bestD = dx * dx + dy * dy; best = i; }
+    for (int s = 0; s < NSW; s++) {
+      int dx = p.x - swatchX(s), dy = p.y - BAR / 2;
+      if (dx * dx + dy * dy < bestD) { bestD = dx * dx + dy * dy; best = s; }
     }
-    if (best >= 0) { drawCol = best; playSound(SND_COLOR); drawDrawBar(); }
-    stroking = false;
-    return;
+    if (best >= 0) {
+      drawCol = best;
+      playSound(SND_COLOR);
+      drawDrawBar();
+    }
+    // Suppress any finger that starts on the top bar so dragging down off it never paints
+    suppressFinger(p.id);
   }
-  if (!touching || ty < BAR) { stroking = false; return; }
+
+  // Paint with up to 5 independent fingers simultaneously, tracked by GT911 finger ID
   int brush = drawCol == NSW - 1 ? 24 : 12;
   uint16_t col = swatchColor(drawCol);
-  // keep the whole brush below the top bar (the line's soft edge spills 1-2 px more),
-  // so paint never lands on the buttons, near the top of the page included
   int minY = BAR + brush + 2;
-  if (ty < minY) ty = minY;
-  // reject large single-frame jumps (e.g. multi-touch finger lift swapping point 0)
-  if (stroking) {
-    int32_t jx = tx - lastX, jy = ty - lastY;
-    if (jx * jx + jy * jy > 120 * 120) stroking = false;
+
+  bool strokeUsed[MAX_TOUCH] = {};
+  bool beganDraw = false;
+  for (int i = 0; i < tf.count; i++) {
+    const TouchPt &p = tf.pts[i];
+    if (p.ignored || p.y < BAR) continue;
+    // Also check if this finger was just suppressed by a swatch tap above
+    bool justSuppressed = false;
+    for (int s = 0; s < MAX_TOUCH; s++) {
+      if (trackedFingers[s].active && trackedFingers[s].id == p.id && trackedFingers[s].ignored) {
+        justSuppressed = true;
+        break;
+      }
+    }
+    if (justSuppressed) continue;
+
+    int32_t tx = p.x;
+    int32_t ty = p.y < minY ? minY : p.y;
+
+    int slot = -1;
+    for (int s = 0; s < MAX_TOUCH; s++) {
+      if (drawStrokes[s].active && !strokeUsed[s] && drawStrokes[s].id == p.id) {
+        slot = s;
+        break;
+      }
+    }
+    bool continuing = (slot >= 0 && !p.pressed);
+    if (continuing) {
+      int32_t jx = tx - drawStrokes[slot].lastX, jy = ty - drawStrokes[slot].lastY;
+      if (jx * jx + jy * jy > 120 * 120) continuing = false;
+    }
+    if (slot < 0) {
+      for (int s = 0; s < MAX_TOUCH; s++) {
+        if (!drawStrokes[s].active && !strokeUsed[s]) { slot = s; break; }
+      }
+      if (slot < 0) continue;
+    }
+    strokeUsed[slot] = true;
+
+    if (!beganDraw) {
+      tft.startWrite();
+      tft.setClipRect(0, BAR, SCREEN_W, SCREEN_H - BAR);
+      beganDraw = true;
+    }
+    if (!continuing) {
+      tft.fillCircle(tx, ty, brush, col);
+      idxFillCircle(tx, ty, brush, drawCol);
+    } else {
+      tft.drawWideLine(drawStrokes[slot].lastX, drawStrokes[slot].lastY, tx, ty, brush, col);
+      idxFillLine(drawStrokes[slot].lastX, drawStrokes[slot].lastY, tx, ty, brush, drawCol);
+    }
+    drawStrokes[slot] = {true, p.id, tx, ty};
   }
-  tft.startWrite();
-  tft.setClipRect(0, BAR, SCREEN_W, SCREEN_H - BAR);
-  if (!stroking) {
-    tft.fillCircle(tx, ty, brush, col);
-    idxFillCircle(tx, ty, brush, drawCol);
-  } else {
-    tft.drawWideLine(lastX, lastY, tx, ty, brush, col);
-    idxFillLine(lastX, lastY, tx, ty, brush, drawCol);
+  if (beganDraw) {
+    tft.clearClipRect();
+    tft.endWrite();
   }
-  tft.clearClipRect();
-  tft.endWrite();
-  stroking = true;
-  lastX = tx;
-  lastY = ty;
+  for (int s = 0; s < MAX_TOUCH; s++) {
+    if (drawStrokes[s].active && !strokeUsed[s]) drawStrokes[s].active = false;
+  }
 }
 
 // ---------------------------------------------------------------- gallery
@@ -1836,7 +2116,7 @@ static void drawGalleryPage() {
 
 static void startGallery() {
   app = APP_GALLERY;
-  ignoreUntilRelease = true;
+  suppressActiveFingers();
   chooseStore();
   galleryPage = 0;
   drawGalleryPage();
@@ -1860,63 +2140,65 @@ static void deleteDrawing(int slot) {
   drawGalleryPage();
 }
 
-static void galleryTick(bool pressed, int32_t tx, int32_t ty) {
+static void galleryTick(const TouchFrame &tf) {
   if (armedSlot >= 0 && millis() - armedAt > ARM_MS) disarmDelete();
-  if (!pressed) return;
   int n = pageCount(galleryPage);
-  for (int i = 0; i < n; i++) {  // delete X (checked before the picture under it)
-    int cx, cy;
-    deleteXCenter(i, cx, cy);
-    int dx = tx - cx, dy = ty - cy;
-    if (dx * dx + dy * dy < 28 * 28) {
-      ignoreUntilRelease = true;
-      if (armedSlot == i) { deleteDrawing(i); return; }
-      disarmDelete();
-      armedSlot = i;
-      armedAt = millis();
-      tft.startWrite();
-      drawDeleteX(i, true);
-      tft.endWrite();
-      playSound(SND_NOPE);
+  for (int t = 0; t < tf.count; t++) {
+    const TouchPt &p = tf.pts[t];
+    if (!p.pressed || p.ignored) continue;
+    int32_t tx = p.x, ty = p.y;
+    for (int i = 0; i < n; i++) {  // delete X (checked before the picture under it)
+      int cx, cy;
+      deleteXCenter(i, cx, cy);
+      int dx = tx - cx, dy = ty - cy;
+      if (dx * dx + dy * dy < 28 * 28) {
+        suppressFinger(p.id);
+        if (armedSlot == i) { deleteDrawing(i); return; }
+        disarmDelete();
+        armedSlot = i;
+        armedAt = millis();
+        tft.startWrite();
+        drawDeleteX(i, true);
+        tft.endWrite();
+        playSound(SND_NOPE);
+        return;
+      }
+    }
+    disarmDelete();  // tapping anywhere else cancels
+    if (homePressed(tf)) { playSound(SND_TAP); resumeDraw(true); return; }
+    int pages = galleryPages();
+    if (pages > 1 && barButtonPressed(tf, PREV_BX)) {
+      galleryPage = (galleryPage + pages - 1) % pages;  // wraps to the last page
+      playSound(SND_FLIP);
+      drawGalleryPage();
       return;
     }
-  }
-  disarmDelete();  // tapping anywhere else cancels
-  if (homePressed(pressed, tx, ty)) { playSound(SND_TAP); resumeDraw(true); return; }
-  int pages = galleryPages();
-  if (pages > 1 && barButtonPressed(pressed, tx, ty, PREV_BX)) {
-    galleryPage = (galleryPage + pages - 1) % pages;  // wraps to the last page
-    playSound(SND_FLIP);
-    drawGalleryPage();
-    ignoreUntilRelease = true;
-    return;
-  }
-  if (pages > 1 && barButtonPressed(pressed, tx, ty, NEXT_BX)) {
-    galleryPage = (galleryPage + 1) % pages;  // wraps to the first page
-    playSound(SND_FLIP);
-    drawGalleryPage();
-    ignoreUntilRelease = true;
-    return;
-  }
-  for (int i = 0; i < n; i++) {
-    int x = thumbX(i), y = thumbY(i);
-    if (tx >= x - 8 && tx < x + TH_W + 8 && ty >= y - 8 && ty < y + TH_H + 8) {
-      int index = galleryPage * PER_PAGE + i;
-      uint32_t gen = storeGen;
-      chooseStore();
-      if (store && storeGen == gen && index < (int)saveIds.size() && loadIdx &&
-          readDrawing(*store, savePath(saveIds[index]), loadIdx)) {
-        memcpy(canvasIdx, loadIdx, CANVAS_PX);
-        playSound(SND_FLIP);
-        resumeDraw(false);
-      } else {
-        playSound(SND_NOPE);
-        if (storeGen != gen) {
-          galleryPage = 0;
-          drawGalleryPage();
-        }
-      }
+    if (pages > 1 && barButtonPressed(tf, NEXT_BX)) {
+      galleryPage = (galleryPage + 1) % pages;  // wraps to the first page
+      playSound(SND_FLIP);
+      drawGalleryPage();
       return;
+    }
+    for (int i = 0; i < n; i++) {
+      int x = thumbX(i), y = thumbY(i);
+      if (tx >= x - 8 && tx < x + TH_W + 8 && ty >= y - 8 && ty < y + TH_H + 8) {
+        int index = galleryPage * PER_PAGE + i;
+        uint32_t gen = storeGen;
+        chooseStore();
+        if (store && storeGen == gen && index < (int)saveIds.size() && loadIdx &&
+            readDrawing(*store, savePath(saveIds[index]), loadIdx)) {
+          memcpy(canvasIdx, loadIdx, CANVAS_PX);
+          playSound(SND_FLIP);
+          resumeDraw(false);
+        } else {
+          playSound(SND_NOPE);
+          if (storeGen != gen) {
+            galleryPage = 0;
+            drawGalleryPage();
+          }
+        }
+        return;
+      }
     }
   }
 }
@@ -1975,12 +2257,15 @@ static void startBubbles() {
   }
 }
 
-static void bubblesTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
-  if (homePressed(pressed, tx, ty)) { playSound(SND_TAP); enterApp(APP_HOME); return; }
-  if (touching && ty > BAR) {
+static void bubblesTick(const TouchFrame &tf) {
+  if (homePressed(tf)) { playSound(SND_TAP); enterApp(APP_HOME); return; }
+  // All 5 fingers pop bubbles simultaneously!
+  for (int t = 0; t < tf.count; t++) {
+    const TouchPt &p = tf.pts[t];
+    if (p.ignored || p.y <= BAR) continue;
     for (int i = 0; i < NB; i++) {
       Bubble &b = bubbles[i];
-      float dx = tx - b.x, dy = ty - b.y;
+      float dx = p.x - b.x, dy = p.y - b.y;
       if (b.popT == 0 && dx * dx + dy * dy < (b.r + 12) * (b.r + 12)) {
         b.popT = 1;
         playSound(SND_POP, 190 - b.r * 1.5f);  // big bubbles pop lower
@@ -2099,9 +2384,9 @@ static void startMemory() {
   for (int i = 0; i < memN; i++) drawCard(i);
 }
 
-static void memoryTick(bool pressed, int32_t tx, int32_t ty) {
-  if (homePressed(pressed, tx, ty)) { playSound(SND_TAP); enterApp(APP_HOME); return; }
-  int dl = diffPressed(pressed, tx, ty);
+static void memoryTick(const TouchFrame &tf) {
+  if (homePressed(tf)) { playSound(SND_TAP); enterApp(APP_HOME); return; }
+  int dl = diffPressed(tf);
   if (dl >= 0) {
     playSound(SND_TAP);
     if (dl != memDiff) {  // new difficulty: deal a new game
@@ -2120,41 +2405,47 @@ static void memoryTick(bool pressed, int32_t tx, int32_t ty) {
     memFirst = memSecond = -1;
     memWaitingFlip = false;
   }
-  if (!pressed || memWaitingFlip || ty < BAR) return;
-  for (int i = 0; i < memN; i++) {
-    int x = cardX(i), y = cardY(i);
-    if (tx < x || tx >= x + cardW || ty < y || ty >= y + cardH || memState[i] != 0) continue;
-    memState[i] = 1;
-    playSound(SND_FLIP);
-    drawCard(i);
-    if (memFirst < 0) { memFirst = i; return; }
-    memSecond = i;
-    if (memSym[memFirst] == memSym[memSecond]) {
-      memState[memFirst] = memState[memSecond] = 2;
-      playSound(SND_MATCH);
-      drawCard(memFirst);
-      drawCard(memSecond);
-      memFirst = memSecond = -1;
-      bool done = true;
-      for (int k = 0; k < memN; k++) if (memState[k] != 2) done = false;
-      if (done) {
-        delay(500);
-        playSound(SND_WIN);
-        confetti(120);
-        tft.startWrite();
-        tft.fillCircle(SCREEN_W / 2, (SCREEN_H + BAR) / 2, 140, TFT_WHITE);
-        drawStar(SCREEN_W / 2, (SCREEN_H + BAR) / 2, 125, C_FACE, C_FACE_EDGE);
-        tft.endWrite();
-        delay(1800);
-        memRound++;
-        startMemory();
-        ignoreUntilRelease = true;
+  if (memWaitingFlip) return;
+  for (int t = 0; t < tf.count; t++) {
+    const TouchPt &p = tf.pts[t];
+    if (!p.pressed || p.ignored || p.y < BAR) continue;
+    int32_t tx = p.x, ty = p.y;
+    for (int i = 0; i < memN; i++) {
+      int x = cardX(i), y = cardY(i);
+      if (tx < x || tx >= x + cardW || ty < y || ty >= y + cardH || memState[i] != 0) continue;
+      suppressFinger(p.id);
+      memState[i] = 1;
+      playSound(SND_FLIP);
+      drawCard(i);
+      if (memFirst < 0) { memFirst = i; return; }
+      memSecond = i;
+      if (memSym[memFirst] == memSym[memSecond]) {
+        memState[memFirst] = memState[memSecond] = 2;
+        playSound(SND_MATCH);
+        drawCard(memFirst);
+        drawCard(memSecond);
+        memFirst = memSecond = -1;
+        bool done = true;
+        for (int k = 0; k < memN; k++) if (memState[k] != 2) done = false;
+        if (done) {
+          delay(500);
+          playSound(SND_WIN);
+          confetti(120);
+          tft.startWrite();
+          tft.fillCircle(SCREEN_W / 2, (SCREEN_H + BAR) / 2, 140, TFT_WHITE);
+          drawStar(SCREEN_W / 2, (SCREEN_H + BAR) / 2, 125, C_FACE, C_FACE_EDGE);
+          tft.endWrite();
+          delay(1800);
+          memRound++;
+          startMemory();
+          suppressActiveFingers();
+        }
+      } else {
+        memWaitingFlip = true;
+        memFlipStart = millis();
       }
-    } else {
-      memWaitingFlip = true;
-      memFlipStart = millis();
+      return;
     }
-    return;
   }
 }
 
@@ -2167,7 +2458,8 @@ static const uint16_t PIANO_PITCH[PIANO_N] = {100, 112, 126, 133, 150, 168, 189,
 static const char *const PIANO_NOTES[PIANO_N] = {"C", "D", "E", "F", "G", "A", "B", "C"};
 
 static int pianoVoice = 0;  // 0 Xylo, 1 Boing, 2 Silly
-static int pianoLastKey = -1;
+struct PianoFinger { bool active; int16_t id; int8_t lastKey; };
+static PianoFinger pianoFingers[MAX_TOUCH] = {};
 static uint32_t pianoLitUntil[PIANO_N] = {};
 static bool pianoLitState[PIANO_N] = {};
 
@@ -2296,7 +2588,7 @@ static void triggerPianoKey(int i) {
 }
 
 static void startPiano() {
-  pianoLastKey = -1;
+  for (int i = 0; i < MAX_TOUCH; i++) pianoFingers[i].active = false;
   pianoSongOn = false;
   for (int i = 0; i < PIANO_N; i++) {
     pianoLitUntil[i] = 0;
@@ -2313,18 +2605,21 @@ static void startPiano() {
   tft.endWrite();
 }
 
-static void pianoTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
-  if (homePressed(pressed, tx, ty)) {
+static void pianoTick(const TouchFrame &tf) {
+  if (homePressed(tf)) {
     pianoSongOn = false;
     playSound(SND_TAP);
     enterApp(APP_HOME);
     return;
   }
 
-  // Top bar controls
-  if (pressed && ty < BAR) {
+  // Top bar controls (work even while another hand is holding keys!)
+  for (int t = 0; t < tf.count; t++) {
+    const TouchPt &p = tf.pts[t];
+    if (!p.pressed || p.ignored || p.y >= BAR) continue;
+    suppressFinger(p.id);
     for (int m = 0; m < 3; m++) {
-      if (abs(tx - pianoVoiceBtnX(m)) < 32) {
+      if (abs(p.x - pianoVoiceBtnX(m)) < 32) {
         pianoVoice = m;
         tft.startWrite();
         drawPianoBar();
@@ -2333,7 +2628,7 @@ static void pianoTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
         return;
       }
     }
-    if (abs(tx - PIANO_SONG_BX) < 34) {
+    if (abs(p.x - PIANO_SONG_BX) < 34) {
       pianoSongOn = !pianoSongOn;
       if (pianoSongOn) {
         pianoSongIdx = 0;
@@ -2358,25 +2653,48 @@ static void pianoTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
     }
   }
 
-  // Touch or drag glissando across the 8 rainbow bars
-  if (touching && ty >= BAR) {
+  // 5-finger polyphonic chord play & independent glissando across the 8 rainbow bars
+  bool used[MAX_TOUCH] = {};
+  for (int t = 0; t < tf.count; t++) {
+    const TouchPt &p = tf.pts[t];
+    if (p.ignored || p.y < BAR) continue;
     int hit = -1;
     for (int i = 0; i < PIANO_N; i++) {
       int kx = pianoKeyX(i);
-      if (tx >= kx - 3 && tx < kx + PIANO_KW + 3) { hit = i; break; }
+      if (p.x >= kx - 3 && p.x < kx + PIANO_KW + 3) { hit = i; break; }
     }
-    if (hit >= 0 && (pressed || hit != pianoLastKey)) {
+    int slot = -1;
+    for (int s = 0; s < MAX_TOUCH; s++) {
+      if (pianoFingers[s].active && !used[s] && pianoFingers[s].id == p.id) {
+        slot = s;
+        break;
+      }
+    }
+    bool isNew = (slot < 0);
+    if (isNew) {
+      for (int s = 0; s < MAX_TOUCH; s++) {
+        if (!pianoFingers[s].active && !used[s]) { slot = s; break; }
+      }
+      if (slot < 0) continue;
+      pianoFingers[slot] = {true, p.id, -1};
+    }
+    used[slot] = true;
+
+    if (hit >= 0 && (isNew || p.pressed || hit != pianoFingers[slot].lastKey)) {
       if (pianoSongOn) {
         pianoSongOn = false;
         tft.startWrite();
         drawPianoBar();
         tft.endWrite();
       }
-      pianoLastKey = hit;
+      pianoFingers[slot].lastKey = (int8_t)hit;
       triggerPianoKey(hit);
+    } else if (hit < 0) {
+      pianoFingers[slot].lastKey = -1;
     }
-  } else {
-    pianoLastKey = -1;
+  }
+  for (int s = 0; s < MAX_TOUCH; s++) {
+    if (pianoFingers[s].active && !used[s]) pianoFingers[s].active = false;
   }
 
   // Non-blocking auto-play song mode
@@ -2406,9 +2724,9 @@ struct FwRocket { float x, y, vx, vy, ty; uint16_t col; uint8_t style; bool acti
 struct FwPart   { float x, y, vx, vy; uint16_t col; uint8_t life, maxLife, sz; bool sparkle; };
 struct FwRing   { float x, y, r, maxR; uint16_t col; bool active; };
 
-static const int MAX_FW_ROCKETS = 8;
-static const int MAX_FW_PARTS   = 140;
-static const int MAX_FW_RINGS   = 8;
+static const int MAX_FW_ROCKETS = 12;
+static const int MAX_FW_PARTS   = 200;
+static const int MAX_FW_RINGS   = 12;
 static const int MAX_FW_STARS   = 36;
 
 static FwRocket fwRockets[MAX_FW_ROCKETS];
@@ -2420,7 +2738,8 @@ static uint8_t  fwStyle = 0;
 static uint32_t fwFrameMs = 0;
 static int      fwFinaleLeft = 0;
 static uint32_t fwFinaleNextMs = 0;
-static int32_t  fwLastWandX = -100, fwLastWandY = -100;
+struct FwWandFinger { bool active; int16_t id; int32_t lastX, lastY; };
+static FwWandFinger fwWands[MAX_TOUCH] = {};
 static uint32_t fwWandSndMs = 0;
 
 static void spawnFwPart(float x, float y, float vx, float vy, uint16_t col, uint8_t life, uint8_t sz, bool sparkle) {
@@ -2599,7 +2918,7 @@ static void startFireworks() {
     fwStarY[i] = BAR + 14 + random(SCREEN_H - BAR - 70);
     fwStarPhase[i] = random(8);
   }
-  fwLastWandX = fwLastWandY = -100;
+  for (int i = 0; i < MAX_TOUCH; i++) fwWands[i].active = false;
   fwFrameMs = 0;
   // Launch a joyful 2-rocket welcome show right away!
   fwFinaleLeft = 2;
@@ -2611,47 +2930,72 @@ static void startFireworks() {
   renderFireworksFrame();
 }
 
-static void fireworksTick(bool touching, bool pressed, int32_t tx, int32_t ty) {
-  if (homePressed(pressed, tx, ty)) {
+static void fireworksTick(const TouchFrame &tf) {
+  if (homePressed(tf)) {
     fwFinaleLeft = 0;
     playSound(SND_TAP);
     enterApp(APP_HOME);
     return;
   }
 
-  // Grand Finale button in the center of the top bar
-  if (pressed && ty < BAR && tx >= 285 && tx <= 515) {
-    fwFinaleLeft = 6;
-    fwFinaleNextMs = millis();
-    playSound(SND_WIN);
-    return;
+  // Grand Finale button in the center of the top bar (works even with other fingers on sky!)
+  for (int t = 0; t < tf.count; t++) {
+    const TouchPt &p = tf.pts[t];
+    if (p.pressed && !p.ignored && p.y < BAR) {
+      suppressFinger(p.id);
+      if (p.x >= 285 && p.x <= 515) {
+        fwFinaleLeft = 6;
+        fwFinaleNextMs = millis();
+        playSound(SND_WIN);
+        return;
+      }
+    }
   }
 
   uint32_t now = millis();
 
-  // Tap in sky launches a rocket; dragging draws rainbow magic-wand fairy dust
-  if (pressed && ty >= BAR) {
-    launchFirework(tx, ty);
-    fwLastWandX = tx;
-    fwLastWandY = ty;
-  } else if (touching && ty >= BAR) {
-    int dx = tx - fwLastWandX, dy = ty - fwLastWandY;
-    if (dx * dx + dy * dy >= 100) {
-      fwLastWandX = tx;
-      fwLastWandY = ty;
-      for (int k = 0; k < 3; k++) {
-        float a = random(628) * 0.01f;
-        float sp = 0.8f + random(18) * 0.1f;
-        spawnFwPart(tx + random(-6, 7), ty + random(-6, 7), cosf(a) * sp, sinf(a) * sp - 0.6f,
-                    RAINBOW[random(7)], 16 + random(10), 4, true);
+  // Up to 5 fingers simultaneously: each tap launches a rocket, each drag paints fairy dust!
+  bool wandUsed[MAX_TOUCH] = {};
+  for (int t = 0; t < tf.count; t++) {
+    const TouchPt &p = tf.pts[t];
+    if (p.ignored || p.y < BAR) continue;
+    int slot = -1;
+    for (int s = 0; s < MAX_TOUCH; s++) {
+      if (fwWands[s].active && !wandUsed[s] && fwWands[s].id == p.id) { slot = s; break; }
+    }
+    if (slot < 0) {
+      for (int s = 0; s < MAX_TOUCH; s++) {
+        if (!fwWands[s].active && !wandUsed[s]) { slot = s; break; }
       }
-      if (now - fwWandSndMs > 150) {
-        fwWandSndMs = now;
-        playSound(SND_COLOR, 95 + random(40));
+      if (slot < 0) continue;
+      fwWands[slot] = {true, p.id, p.x, p.y};
+    }
+    wandUsed[slot] = true;
+
+    if (p.pressed) {
+      launchFirework(p.x, p.y);
+      fwWands[slot].lastX = p.x;
+      fwWands[slot].lastY = p.y;
+    } else {
+      int dx = p.x - fwWands[slot].lastX, dy = p.y - fwWands[slot].lastY;
+      if (dx * dx + dy * dy >= 100) {
+        fwWands[slot].lastX = p.x;
+        fwWands[slot].lastY = p.y;
+        for (int k = 0; k < 3; k++) {
+          float a = random(628) * 0.01f;
+          float sp = 0.8f + random(18) * 0.1f;
+          spawnFwPart(p.x + random(-6, 7), p.y + random(-6, 7), cosf(a) * sp, sinf(a) * sp - 0.6f,
+                      RAINBOW[random(7)], 16 + random(10), 4, true);
+        }
+        if (now - fwWandSndMs > 150) {
+          fwWandSndMs = now;
+          playSound(SND_COLOR, 95 + random(40));
+        }
       }
     }
-  } else {
-    fwLastWandX = fwLastWandY = -100;
+  }
+  for (int s = 0; s < MAX_TOUCH; s++) {
+    if (fwWands[s].active && !wandUsed[s]) fwWands[s].active = false;
   }
 
   // Staggered Grand Finale salvo
@@ -2720,8 +3064,6 @@ static void flushPrefs(bool force = false) {
 }
 
 // ---------------------------------------------------------------- main
-static bool wasTouching = false;
-
 void setup() {
   Serial.begin(115200);
   delay(200);
@@ -2755,17 +3097,19 @@ void setup() {
 }
 
 void loop() {
-  int32_t tx = 0, ty = 0;
-  bool touching = tft.getTouch(&tx, &ty);
-  bool pressed = touching && !wasTouching;
-  wasTouching = touching;
+  TouchFrame tf;
+  pollTouches(tf);
+  bool touching = tf.anyTouching();
 
   // screen sleep: dim, then off, after a while without touches; a touch wakes it
   if (touching) {
     lastActivity = millis();
     if (screenState != SCREEN_AWAKE) {
       // a tap on a dark screen only wakes it; on a dimmed screen it also works normally
-      if (screenState == SCREEN_OFF) ignoreUntilRelease = true;
+      if (screenState == SCREEN_OFF) {
+        suppressActiveFingers();
+        for (int i = 0; i < tf.count; i++) { tf.pts[i].ignored = true; tf.pts[i].pressed = false; }
+      }
       screenState = SCREEN_AWAKE;
       setBacklight(BRIGHT_LEVELS[brightLevel]);
     }
@@ -2784,21 +3128,15 @@ void loop() {
   }
   if (screenState == SCREEN_OFF) { delay(20); return; }  // pause the games while dark
 
-  // after switching screens, ignore the finger until it lifts
-  if (ignoreUntilRelease) {
-    if (touching) touching = pressed = false;
-    else ignoreUntilRelease = false;
-  }
-
   switch (app) {
-    case APP_HOME: homeTick(pressed, tx, ty); break;
-    case APP_MAZE: mazeTick(touching, pressed, tx, ty); break;
-    case APP_DRAW: drawTick(touching, pressed, tx, ty); break;
-    case APP_BUBBLES: bubblesTick(touching, pressed, tx, ty); break;
-    case APP_MEMORY: memoryTick(pressed, tx, ty); break;
-    case APP_PIANO: pianoTick(touching, pressed, tx, ty); break;
-    case APP_FIREWORKS: fireworksTick(touching, pressed, tx, ty); break;
-    case APP_GALLERY: galleryTick(pressed, tx, ty); break;
+    case APP_HOME: homeTick(tf); break;
+    case APP_MAZE: mazeTick(tf); break;
+    case APP_DRAW: drawTick(tf); break;
+    case APP_BUBBLES: bubblesTick(tf); break;
+    case APP_MEMORY: memoryTick(tf); break;
+    case APP_PIANO: pianoTick(tf); break;
+    case APP_FIREWORKS: fireworksTick(tf); break;
+    case APP_GALLERY: galleryTick(tf); break;
   }
   delay(app == APP_BUBBLES || app == APP_DRAW || app == APP_PIANO || app == APP_FIREWORKS ? 2 : 10);
 }

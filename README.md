@@ -20,28 +20,30 @@ A bright sunny home screen with six big glossy tiles. A house button (top left) 
   the top bar: L grows from 3×2 to 4×3, M from 4×3 to 6×4, and H from 6×4 to 8×5.
   Movement is forgiving: the character follows the finger if it's up to two
   squares ahead along the path. Each win adds a gold star at the top.
-- **Draw**: finger painting with 7 rainbow colors, dark, and an eraser. The
+- **Draw**: 5-finger painting with 7 rainbow colors, dark, and an eraser (switch
+  colors or tap buttons even while another hand is on the screen). The
   round-arrow button clears the page. The **camera** button saves the picture
   (a green check means it's saved), and the **picture-frame** button opens the
   gallery of saved drawings, newest first. Tap one to keep drawing on it, or the
   arrow to go back. To delete one, tap the **X** in its corner (it turns red),
   then tap it again within 3 seconds. See [Saved drawings](#saved-drawings) for
   where they're kept.
-- **Bubbles**: colorful bubbles float up; touch them to pop. Drawn off-screen
-  first, so there's no flicker.
+- **Bubbles**: colorful bubbles float up; pop them with up to 5 fingers at once.
+  Drawn off-screen first, so there's no flicker.
 - **Memory**: flip two cards to find a match (star, cat, car, dino, heart, ball).
   **L / M / H** in the top bar set how many pairs: L switches between 2 and 3,
   M between 3 and 4, and H between 5 and 6. On L, a wrong pair stays face up a
   little longer.
-- **Piano**: an 8-key rainbow xylophone (`C5`–`C6`) with tap and drag glissando,
-  glowing key flashes, 3 fun voices (xylophone, bouncy boing, and silly slide),
-  and a music-note button that plays *Twinkle Twinkle Little Star* and *Mary Had
-  a Little Lamb* while lighting up each key in time.
+- **Piano**: an 8-key rainbow xylophone (`C5`–`C6`) with 5-finger polyphonic
+  chords and independent drag glissando, glowing key flashes, 3 fun voices
+  (xylophone, bouncy boing, and silly slide), and a music-note button that plays
+  *Twinkle Twinkle Little Star* and *Mary Had a Little Lamb* while lighting up
+  each key in time.
 - **Fireworks**: a high-contrast starry night sky rendered tear-free off-screen.
-  Tap anywhere to launch glowing rockets that burst into 4 cycling rainbow styles
-  (chrysanthemum, 5-point star, double neon ring, and giant glowing heart), drag
-  across the sky to draw sparkling magic-wand fairy dust, or tap the center
-  3-star button for a 6-rocket Grand Finale salvo.
+  Tap with up to 5 fingers to launch glowing rockets that burst into 4 cycling
+  rainbow styles (chrysanthemum, 5-point star, double neon ring, and giant
+  glowing heart), drag with multiple fingers for sparkling magic-wand fairy dust,
+  or tap the center 3-star button for a 6-rocket Grand Finale salvo.
 
 Both games remember their difficulty after the board is unplugged. Maze starts
 on L and Memory on M.
@@ -83,9 +85,10 @@ is ignored so nothing gets pressed by accident. Change `DIM_AFTER_MS` and
 ## Sound
 
 Plug a small speaker (4–8 Ω, around 1–3 W) into the board's **SPK** connector.
-Sounds are generated in code (no audio files): a startup chime, a little tune as
-the maze character steps, a happy jingle for every win, bubble pops (big bubbles
-pop lower), card flips, a match chime, and taps on buttons.
+Sounds are generated in code with a 6-voice polyphonic I2S mixer (no audio
+files): chords on the xylophone, a startup chime, a little tune as the maze
+character steps, a happy jingle for every win, bubble pops (big bubbles pop
+lower), card flips, a match chime, firework launches/booms, and taps on buttons.
 
 At the top right of the home screen, **L / M / H** set the volume (Low, Medium,
 High) and the **speaker button** turns sound on and off. Both settings are
