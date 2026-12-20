@@ -1,5 +1,7 @@
 # CrowPanel 7" Kids Games
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 Simple touchscreen games for toddlers (made for a 3-year-old), running on the
 **Elecrow CrowPanel 7.0 (basic)** ESP32-S3 display. No reading needed: big
 pictures, big touch targets, and a confetti party for every win.
@@ -159,4 +161,4 @@ move the project to a short path such as `C:\dev\crowpanel7-kids-games`.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[MITNC-1.0](LICENSE) (`LicenseRef-MITNC-1.0`) — permissive MIT-style terms for everyone except Anthropic, PBC. See [LICENSE](LICENSE).
